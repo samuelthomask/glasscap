@@ -1,6 +1,6 @@
 ﻿; Built by scripts\release.ps1
 #ifndef Version
-  #define Version "1.0.0"
+  #define Version "1.1.0"
 #endif
 #ifndef BinDir
   #define BinDir "..\target\x86_64-pc-windows-msvc\release"
@@ -40,8 +40,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "cs"; MessagesFile: "compiler:Languages\Czech.isl"
 
 [CustomMessages]
-en.InUse=glasscap is still in use. Close glasscap and any game it limits, then run the setup again.
-cs.InUse=glasscap se právě používá. Zavřete glasscap i hru, které limituje FPS, a spusťte instalaci znovu.
+en.InUse=glasscap is still in use. Quit it from its icon next to the clock, close any game it limits, then try again.
+cs.InUse=glasscap se právě používá. Ukončete ho přes ikonu u hodin, zavřete hru, které limituje FPS, a zkuste to znovu.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -76,6 +76,20 @@ begin
   end;
 end;
 
+// A window hidden in the notification area keeps the exe loaded; ask it to
+// exit. The message is WM_APP + 3, see window.rs.
+procedure QuitRunning;
+var
+  Window: HWND;
+begin
+  Window := FindWindowByClassName('glasscap');
+  if Window <> 0 then
+  begin
+    PostMessage(Window, $8003, 0, 0);
+    Sleep(1500);
+  end;
+end;
+
 function InUse: Boolean;
 begin
   Result := Locked(ExpandConstant('{app}\glasscap.exe')) or
@@ -85,12 +99,14 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  QuitRunning;
   if InUse then
     Result := CustomMessage('InUse');
 end;
 
 function InitializeUninstall: Boolean;
 begin
+  QuitRunning;
   Result := not InUse;
   if not Result then
     SuppressibleMsgBox(CustomMessage('InUse'), mbError, MB_OK, IDOK);

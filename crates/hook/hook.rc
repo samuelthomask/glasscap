@@ -1,6 +1,6 @@
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION @COMMA@
+PRODUCTVERSION @COMMA@
 FILEOS 0x40004
 FILETYPE 0x2
 BEGIN
@@ -11,8 +11,8 @@ BEGIN
       VALUE "CompanyName", "samuelthomask"
       VALUE "ProductName", "glasscap"
       VALUE "FileDescription", "glasscap frame limiter hook"
-      VALUE "FileVersion", "1.0.0"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "ProductVersion", "@VERSION@"
       VALUE "OriginalFilename", "glasscap_hook.dll"
       VALUE "LegalCopyright", "Copyright (c) 2026 samuelthomask. MIT License."
     END

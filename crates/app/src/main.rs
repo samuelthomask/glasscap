@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod anim;
 mod inject;
 mod probe;
 mod render;
 mod ui;
 mod view;
+mod window;
 
 use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
@@ -17,7 +19,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         None => {
-            ui::run();
+            window::run();
             0
         }
         // Internal: short lived helper process that measures the dxgi offsets.

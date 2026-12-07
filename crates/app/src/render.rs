@@ -5,6 +5,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL, HICON};
 
 #[derive(Clone, Copy)]
 pub struct Color {
@@ -130,7 +131,13 @@ impl Canvas {
             w: cast.w + spread * 2.0,
             h: cast.h + spread * 2.0,
         };
+        let across = r.x + radius..r.x + r.w - radius;
+        let down = r.y + 1.0..r.y + r.h - 1.0;
         self.each(area, |x, y, p| {
+            // Well inside the shape there is nothing to do; skip the maths.
+            if across.contains(&x) && down.contains(&y) {
+                return;
+            }
             // Nothing under the shape itself: it is translucent glass.
             let outside = (distance(r, radius, x, y) + 0.5).clamp(0.0, 1.0);
             if outside > 0.0 {
@@ -215,30 +222,8 @@ impl Canvas {
         }
     }
 
-    /// The canvas composited over a flat colour, as a BMP file.
-    #[cfg(test)]
-    pub fn to_bmp(&mut self, behind: [u8; 3]) -> Vec<u8> {
-        let (w, h) = (self.w, self.h);
-        let size = 54 + self.len() * 4;
-        let mut out = Vec::with_capacity(size);
-        out.extend_from_slice(b"BM");
-        out.extend_from_slice(&(size as u32).to_le_bytes());
-        out.extend_from_slice(&[0; 4]);
-        out.extend_from_slice(&54u32.to_le_bytes());
-        out.extend_from_slice(&40u32.to_le_bytes());
-        out.extend_from_slice(&w.to_le_bytes());
-        out.extend_from_slice(&(-h).to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&32u16.to_le_bytes());
-        out.extend_from_slice(&[0; 24]);
-        for &p in self.pixels().iter() {
-            let keep = 255 - (p >> 24);
-            for (shift, back) in [(0, behind[2]), (8, behind[1]), (16, behind[0])] {
-                out.push((((p >> shift) & 0xff) + back as u32 * keep / 255).min(255) as u8);
-            }
-            out.push(255);
-        }
-        out
+    pub fn clear(&mut self) {
+        self.pixels().fill(0);
     }
 
     /// Soft round light, used for the coloured depth behind the glass.
@@ -294,44 +279,105 @@ impl Canvas {
         });
     }
 
-    /// Flowing blue ribbons, the scene the glass bends. `opacity` below 1 lets
-    /// the blurred desktop show through.
-    pub fn wallpaper(&mut self, opacity: f32) {
+    /// Dark scene with a few folds of deep colour for the glass to bend.
+    pub fn wallpaper(&mut self) {
         let (w, h) = (self.w as f32, self.h as f32);
-        // Centre line (height, slope, wave, frequency, phase), half width and colour.
-        const RIBBONS: [(f32, f32, f32, f32, f32, f32, [u8; 3], f32); 5] = [
-            (0.05, 0.22, 0.060, 4.2, 0.4, 0.150, [28, 92, 205], 0.85),
-            (0.30, -0.20, 0.075, 3.4, 2.3, 0.110, [20, 58, 215], 0.95),
-            (0.46, 0.26, 0.055, 5.0, 4.0, 0.070, [72, 168, 255], 0.90),
-            (0.66, -0.16, 0.090, 3.0, 0.9, 0.150, [22, 70, 190], 0.90),
-            (0.93, -0.22, 0.050, 4.4, 3.1, 0.100, [96, 190, 240], 0.75),
+        // Centre line (height, slope, wave, frequency, phase), half width, colour, strength.
+        const RIBBONS: [(f32, f32, f32, f32, f32, f32, [u8; 3], f32); 4] = [
+            (0.04, 0.24, 0.060, 4.2, 0.4, 0.170, [22, 52, 128], 0.75),
+            (0.33, -0.24, 0.075, 3.4, 2.3, 0.095, [36, 70, 190], 0.62),
+            (0.62, 0.22, 0.060, 4.6, 4.1, 0.140, [58, 34, 128], 0.62),
+            (0.95, -0.20, 0.050, 4.4, 3.1, 0.130, [16, 92, 126], 0.55),
         ];
         let pixels = self.pixels();
         for (i, p) in pixels.iter_mut().enumerate() {
             let u = (i % w as usize) as f32 / w;
             let v = (i / w as usize) as f32 / h;
-            let mut c = [7.0 + 5.0 * v, 13.0 + 11.0 * v, 36.0 + 34.0 * v];
+            let mut c = [9.0 - 2.0 * v, 11.0 - 2.0 * v, 18.0 - 3.0 * v];
             for (y, slope, wave, freq, phase, half, colour, strength) in RIBBONS {
                 let centre = y + slope * (u - 0.5) + wave * (u * freq + phase).sin();
                 let t = (v - centre) / half;
                 if t.abs() < 1.25 {
                     // Crisp upper edge, long soft tail: reads as a fold of silk.
                     let body = if t < 0.0 {
-                        ((t + 1.0) / 0.12).clamp(0.0, 1.0) * (1.0 + t * 0.35)
+                        ((t + 1.0) / 0.16).clamp(0.0, 1.0) * (1.0 + t * 0.35)
                     } else {
                         (1.0 - t / 1.25).powi(2)
                     };
-                    let crest = (1.0 - ((t + 0.93) / 0.045).abs()).max(0.0);
+                    let crest = (1.0 - ((t + 0.92) / 0.035).abs()).max(0.0);
                     for k in 0..3 {
                         c[k] += (colour[k] as f32 - c[k]) * body * strength;
-                        c[k] += (235.0 - c[k]) * crest * 0.50;
+                        c[k] += (140.0 - c[k]) * crest * 0.20;
                     }
                 }
             }
-            let a = opacity;
-            let channel = |v: f32| (v.clamp(0.0, 255.0) * a + 0.5) as u32;
-            *p = ((a * 255.0) as u32) << 24 | channel(c[0]) << 16 | channel(c[1]) << 8 | channel(c[2]);
+            // Dither away banding in the dark gradients.
+            let noise = ((i as u32).wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0 - 0.5;
+            let channel = |v: f32| (v + noise).clamp(0.0, 255.0).round() as u32;
+            *p = 0xff00_0000 | channel(c[0]) << 16 | channel(c[1]) << 8 | channel(c[2]);
         }
+    }
+
+    /// Draws an icon, alpha blended.
+    pub fn icon(&mut self, r: Rect, icon: HICON) {
+        unsafe {
+            GdiFlush();
+            DrawIconEx(
+                self.target.dc,
+                r.x as i32,
+                r.y as i32,
+                icon,
+                r.w as i32,
+                r.h as i32,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+            GdiFlush();
+        }
+    }
+
+    /// Copies `content` into this canvas at (`dx`, `dy`) through a rounded
+    /// mask, over whatever is there (the window shadow).
+    pub fn place(&mut self, content: &mut Canvas, dx: i32, dy: i32, radius: f32) {
+        let (w, h) = (content.w, content.h);
+        let outer = self.w;
+        let shape = Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 };
+        let corner = radius.ceil() as i32 + 1;
+        let source = content.pixels();
+        let target = self.pixels();
+        for y in 0..h {
+            let from = (y * w) as usize;
+            let to = ((y + dy) * outer + dx) as usize;
+            let round = y < corner || y >= h - corner;
+            // Rows and columns away from the corners are plain copies.
+            let (left, right) = if round { (corner, w - corner) } else { (1, w - 1) };
+            target[to + left as usize..to + right as usize]
+                .copy_from_slice(&source[from + left as usize..from + right as usize]);
+            for x in (0..left).chain(right..w) {
+                let d = distance(shape, radius, x as f32 + 0.5, y as f32 + 0.5);
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    let i = to + x as usize;
+                    target[i] = lerp_pixel(target[i], source[from + x as usize], cover);
+                }
+            }
+        }
+    }
+
+    /// Straight (not premultiplied) RGBA bytes, for writing image files.
+    #[cfg(test)]
+    pub fn rgba_bytes(&mut self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len() * 4);
+        for &p in self.pixels().iter() {
+            let a = p >> 24;
+            for shift in [16, 8, 0] {
+                let v = (p >> shift) & 0xff;
+                out.push(if a == 0 { 0 } else { (v * 255 / a).min(255) as u8 });
+            }
+            out.push(a as u8);
+        }
+        out
     }
 
     /// A blurred copy of the canvas (three box passes, close to a Gaussian).
@@ -383,21 +429,21 @@ impl Canvas {
                     | take(0.82, 0);
             }
             // Slight milkiness, brighter toward the top.
-            let milk = 0.035 + 0.045 * (1.0 - (y - r.y) / r.h).powi(2);
-            glass = blend(glass, white(milk + 0.16 * curve.powi(4)), 1.0);
+            let milk = 0.012 + 0.032 * (1.0 - (y - r.y) / r.h).powi(2);
+            glass = blend(glass, white(milk + 0.065 * curve.powi(4)), 1.0);
             if curve > 0.55 {
                 // Iridescence: cool toward one diagonal, violet toward the other.
                 let side = nx * 0.7 - ny * 0.7;
                 let tint = if side > 0.0 {
-                    rgba(70, 235, 255, 0.30)
+                    rgba(60, 200, 255, 0.17)
                 } else {
-                    rgba(190, 110, 255, 0.30)
+                    rgba(150, 90, 255, 0.17)
                 };
                 glass = blend(glass, tint, side.abs() * ((curve - 0.55) / 0.45).powi(2));
             }
             let rim = (1.0 + (d + 0.25) / (1.4 * scale)).clamp(0.0, 1.0);
             if rim > 0.0 {
-                glass = blend(glass, white(0.10 + 0.78 * light(nx, ny)), rim);
+                glass = blend(glass, white(0.075 + 0.46 * light(nx, ny)), rim);
             }
             *p = lerp_pixel(*p, glass, cover);
         });
@@ -485,7 +531,7 @@ fn distance(r: Rect, radius: f32, x: f32, y: f32) -> f32 {
     (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     let l = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
     Color { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: a.a + (b.a - a.a) * t }

@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="screenshot.png" width="360" alt="glasscap window (Czech locale), rendered with sample data">
+  <img src="screenshot.png" width="400" alt="The glasscap window, rendered with sample data">
 </p>
 
 ## What it is
@@ -29,9 +29,11 @@ leave at regular intervals instead of in bursts.
 - Any frame rate from 10 to 1000, decimals included (`29.97`); presets
   30, 60, 120, 144, 165, 240.
 - Live frame time graph with mean, deviation, 99th percentile and maximum.
+- Dark liquid glass window with smooth animations, in English or Czech.
+- Closing the window keeps glasscap next to the clock, using no CPU.
 - Change or switch off the limit while the game runs.
-- No overlay, no service, no background process: close the window and the limit
-  stays inside the game.
+- No overlay and no service. The limit lives inside the game, so it keeps
+  working even after you quit glasscap.
 - Written in Rust. The program and its hook are each well under 1 MB.
 - Free and open source under the [MIT license](LICENSE). No telemetry, no network
   access.
@@ -43,7 +45,7 @@ leave at regular intervals instead of in bursts.
 ## Requirements
 
 - 64-bit Windows 10 (1809 or newer) or Windows 11. Developed and tested on
-  Windows 11 only; the acrylic background needs 22H2 or newer.
+  Windows 11 only.
 - A 64-bit game that renders with **Direct3D 10, 11 or 12**.
 - Not supported: Direct3D 9, OpenGL, Vulkan, 32-bit games.
 
@@ -68,11 +70,18 @@ your PC" (*More info → Run anyway*), and an antivirus may object; see
    `−`/`+`, the mouse wheel, or click the number and type).
 3. Press **Turn limit on**.
 
-You can then close glasscap. The limit ends when the game exits, so turn it on
-again after restarting the game; the last game and frame rate are remembered.
+The limit ends when the game exits, so turn it on again after restarting the
+game; the last game, frame rate and language are remembered.
 
-If the game runs as administrator, run glasscap as administrator too. Before
-updating glasscap, close it and any game it is limiting.
+- The **close button** (and Alt+F4) hides the window to the notification area
+  next to the clock; Windows may keep the icon behind the `^` arrow. Click it to
+  bring the window back, or right-click it to turn the limit off or **Quit**.
+- The **minimise button** goes to the taskbar as usual.
+- Switch language with **CZ / EN** at the top. The first start follows your
+  Windows regional settings.
+
+If the game runs as administrator, run glasscap as administrator too. The setup
+quits a running glasscap by itself; close a game it is limiting before updating.
 
 From a script or shortcut:
 
@@ -115,14 +124,15 @@ own and works only inside the game's present call.
 
 | | |
 |---|---|
-| Window closed | no glasscap process at all |
-| Window open in the background / minimised | no measurable CPU; about 6 MB / 1 MB private memory |
-| One repaint of the window (only while you use it) | about 2-3 ms |
+| Window hidden next to the clock | no measurable CPU; about 0.4 MB in memory (2 MB private bytes) |
+| After **Quit** | no glasscap process at all |
+| Window open, nothing happening | no measurable CPU; about 11 MB private memory |
+| An animation (hover, preset change, opening the list) | about 0.1 s of CPU time, once |
 | Inside the game | the short spin before each frame: a test app with no work of its own used about 2.6 % of one CPU core at 30 FPS, 13 % at 144, 20 % at 240 |
 
 The window is plain Win32 with software drawing, so it never loads Direct3D or the
-display driver. The glass bends the window's own background, not your desktop;
-the desktop only shows through as blur.
+display driver. Animation timers run only while something moves, and the live
+readout only while the window is in front.
 
 ### How well it works
 
@@ -189,6 +199,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 | `crates/common` | memory shared between them |
 | `crates/testapp` | D3D11/D3D12 app that prints frame time statistics |
 | `installer` | Inno Setup script |
+| `scripts` | limiter test, release build, icon generator |
 
 Bug reports and pull requests are welcome in
 [Issues](https://github.com/samuelthomask/glasscap/issues).
@@ -207,19 +218,18 @@ a 12. Nepodporuje DirectX 9, OpenGL, Vulkan ani 32bitové hry.
 2. Spusťte hru a potom glasscap.
 3. Vyberte hru, nastavte FPS a klikněte na **Zapnout limit**.
 
-- Okno pak můžete zavřít, limit běží dál až do ukončení hry. Na pozadí neběží
-  žádný další proces.
-- Po restartu hry limit znovu zapněte (poslední hra a hodnota se pamatují).
+- **Křížek** schová okno k hodinám (ikona může být pod šipkou `^`). Tam nebere
+  žádné CPU. Kliknutím okno vrátíte, pravým tlačítkem limit vypnete nebo program
+  **ukončíte**.
+- Jazyk přepnete nahoře tlačítkem **CZ / EN**.
+- Limit běží uvnitř hry, i když glasscap ukončíte. Po restartu hry ho znovu zapněte.
 - Zvolte hodnotu, kterou počítač zvládne udržet. Na 60Hz monitoru je rovnoměrných
   30 nebo 60.
 - Při generování snímků limit počítá **i dopočítané snímky**: u 2x znamená 60
   nejvýš 30 skutečných.
 - Záseky při kompilaci shaderů a načítání limit neodstraní.
-- Graf ukazuje časy snímků: čím rovnější čára, tím plynulejší obraz.
 - Antivirus může program označit, protože vkládá DLL do jiného procesu.
 - Pokud hra běží jako správce, spusťte jako správce i glasscap.
-- Před aktualizací zavřete glasscap i hru, které limituje FPS.
-- Rozhraní je česky, když máte v místním nastavení Windows češtinu.
 
 ## License
 
