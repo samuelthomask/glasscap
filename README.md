@@ -56,9 +56,10 @@ Pick a frame rate the game can **hold**. A limiter evens out frame times only
 when the machine is faster than the limit. It does not remove stutter caused by
 shader compilation or loading: those freezes stay.
 
-With frame generation (FSR/DLSS), the limit applies to what reaches the swap
-chain, which is expected to include generated frames (cap 60 = about 30 rendered).
-This has not been verified; try with frame generation off first.
+With frame generation, the limit counts **every presented frame, generated ones
+included**: with 2x generation, a cap of 60 means at most 30 rendered frames, and
+a cap of 30 would leave about 15. Observed with FSR 2x in one Direct3D 12 game;
+other games and generators may differ.
 
 ## Windows Defender and other antivirus
 
@@ -203,8 +204,8 @@ anti-cheatu.** Podporuje 64bitové hry přes DirectX 10/11/12.
 - Zvolte hodnotu, kterou počítač zvládne udržet, jinak limit nepomůže.
 - Vícesekundové záseky při kompilaci shaderů limit **neodstraní**, jen srovná
   běžné rozestupy snímků.
-- Při zapnutém generování snímků limit pravděpodobně počítá i generované snímky
-  (neověřeno). Nejdřív zkuste bez generování.
+- Při generování snímků limit počítá **i dopočítané snímky**: u 2x znamená 60
+  nejvýš 30 skutečných a 30 by nechalo jen asi 15. Ověřeno na jedné hře s FSR 2x.
 - Defender nebo antivirus může program označit, protože vkládá DLL do jiného
   procesu. Sestavte si ho sami ze zdrojového kódu.
 - Pokud hra běží jako správce, spusťte jako správce i glasscap.
