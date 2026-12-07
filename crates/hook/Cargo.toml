@@ -1,0 +1,22 @@
+[package]
+name = "glasscap-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "glasscap_hook"
+crate-type = ["cdylib"]
+
+[dependencies]
+glasscap-common.workspace = true
+minhook = "0.9"
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
