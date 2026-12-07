@@ -336,15 +336,21 @@ fn in_background(window: HWND, work: impl FnOnce() -> News + Send + 'static) {
 
 /// When the window opens, and at most once a day: is there a newer version?
 fn look_for_update(window: HWND) {
-    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
     let (found, due) = update::known();
     with(|w| {
         if let (Update::None, Some(version)) = (&w.state.update, found) {
             w.state.update = Update::Offer(version);
         }
     });
-    // Once per run is enough if the answer never gets written down.
-    if due && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    // `due` follows the last answer. Without one (offline), wait a while before
+    // asking again.
+    let Ok(mut asked) = ASKED.lock() else {
+        return;
+    };
+    if due && asked.is_none_or(|then| then.elapsed() >= RETRY) {
+        *asked = Some(std::time::Instant::now());
         in_background(window, || News::Checked(update::check()));
     }
 }
@@ -357,7 +363,11 @@ unsafe fn update_news(window: HWND) {
         News::Checked(Ok(found)) if update::enabled() => {
             update::remember(found.as_deref());
             if let Some(version) = found {
-                with(|w| w.state.update = Update::Offer(version));
+                with(|w| {
+                    if !matches!(w.state.update, Update::Downloading(_)) {
+                        w.state.update = Update::Offer(version);
+                    }
+                });
             }
         }
         News::Checked(_) => {}
