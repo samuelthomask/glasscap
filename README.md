@@ -115,7 +115,7 @@ Windows 11, i5-12400F, RX 9070 XT, 150 % scaling.
 |---|---|
 | Private working set, open / minimised | about 6 MB / 1 MB |
 | CPU while in the background or minimised | none measurable (no timer runs) |
-| One repaint | about 2 ms (about 6 ms with the game list open) |
+| One repaint | about 2-3 ms (6-8 ms with the game list open) |
 | `glasscap.exe` / `glasscap_hook.dll` size | about 490 KB / 220 KB |
 
 ## Windows Defender and other antivirus

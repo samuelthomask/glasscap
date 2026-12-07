@@ -39,12 +39,19 @@ fn background(state: &State, canvas: &mut Canvas) {
     }
     // Controls sitting on a pane bend that pane.
     let surface = canvas.save();
+    // A common tint evens out whatever ribbon happens to lie behind each one,
+    // so none of them looks pressed.
+    let mut control = |rect: Rect, radius: f32, bevel: f32| {
+        canvas.lens(rect, radius, bevel, &surface, s);
+        canvas.fill(rect, radius, rgba(12, 28, 82, 0.62), rgba(8, 18, 58, 0.66));
+        canvas.rim(rect, radius, 1.3 * s, 0.70, 0.14);
+    };
     for x in [30.0, 282.0] {
-        canvas.lens(r(x, 166.0, 48.0, 48.0), 24.0 * s, 11.0 * s, &surface, s);
+        control(r(x, 166.0, 48.0, 48.0), 24.0 * s, 11.0 * s);
     }
     for i in 0..PRESETS.len() {
         let (x, y, w, h) = chip_rect(i);
-        canvas.lens(r(x, y, w, h), 17.0 * s, 8.0 * s, &surface, s);
+        control(r(x, y, w, h), 17.0 * s, 8.0 * s);
     }
 
     // Logo: three evenly spaced bars, like evenly paced frames.
