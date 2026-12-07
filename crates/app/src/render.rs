@@ -127,17 +127,34 @@ impl Canvas {
 
     /// Rounded rectangle with a vertical gradient.
     pub fn fill(&mut self, r: Rect, radius: f32, top: Color, bottom: Color) {
+        // The colour only changes between rows, and pixels away from the left
+        // and right edges need no distance calculation.
+        let (mut row, mut colour) = (f32::NAN, top);
+        let inner = r.x + radius..r.x + r.w - radius;
         self.each(r, |x, y, p| {
-            let cover = (0.5 - distance(r, radius, x, y)).clamp(0.0, 1.0);
+            if y != row {
+                row = y;
+                colour = mix(top, bottom, (y - r.y) / r.h);
+            }
+            let cover = if inner.contains(&x) && y >= r.y + 0.5 && y <= r.y + r.h - 0.5 {
+                1.0
+            } else {
+                (0.5 - distance(r, radius, x, y)).clamp(0.0, 1.0)
+            };
             if cover > 0.0 {
-                *p = blend(*p, mix(top, bottom, (y - r.y) / r.h), cover);
+                *p = blend(*p, colour, cover);
             }
         });
     }
 
     /// Outline, brighter at the top like light catching the edge of glass.
     pub fn rim(&mut self, r: Rect, radius: f32, width: f32, top: f32, bottom: f32) {
+        let edge = radius.max(width) + 1.0;
+        let (across, down) = (r.x + edge..r.x + r.w - edge, r.y + edge..r.y + r.h - edge);
         self.each(r, |x, y, p| {
+            if across.contains(&x) && down.contains(&y) {
+                return;
+            }
             let d = distance(r, radius, x, y);
             let outer = (0.5 - d).clamp(0.0, 1.0);
             let inner = (0.5 - (d + width)).clamp(0.0, 1.0);

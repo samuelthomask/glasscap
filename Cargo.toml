@@ -18,6 +18,3 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
-
-[profile.release.package.glasscap]
-opt-level = "z"

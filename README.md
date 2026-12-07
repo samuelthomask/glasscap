@@ -32,7 +32,7 @@ and `glasscap_hook.dll` next to each other.
 
 1. Start the game.
 2. Start `glasscap.exe`, choose the game, choose the frame rate
-   (preset, `−`/`+`, mouse wheel, or click the number and type, e.g. `29.97`).
+   (preset 30/60/120/144/165/240, `−`/`+`, mouse wheel, or click the number and type, e.g. `29.97`).
 3. Press **Turn limit on**.
 
 The limit lives inside the game, so you can close the window afterwards. It ends
@@ -83,9 +83,10 @@ sync, back-edge sync or Reflex modes.
 ### Why plain Win32 and GDI
 
 A UI toolkit or a GPU-drawn UI would load Direct3D and the display driver, tens of
-megabytes. The window is drawn in software into one bitmap, repaints only on
-input (plus once a second for the live FPS readout while active and not
-minimised), and lets DWM do the blur.
+megabytes. The window is drawn in software into one bitmap and lets DWM do the
+blur. It repaints only on input, and when the live FPS readout changes; that
+readout runs only while the window is in the foreground, so it costs nothing
+while you play.
 
 ## Measured
 
@@ -93,19 +94,22 @@ Windows 11, i5-12400F, RX 9070 XT, 150 % scaling.
 
 | Window | Value |
 |---|---|
-| Private working set | about 1.5 MB (total working set incl. shared system DLLs about 14 MB) |
-| CPU, 15 s idle / active / minimised | 0 ms (below the timer's resolution) |
-| `glasscap.exe` / `glasscap_hook.dll` size | about 400 KB / 210 KB |
+| Private working set | about 1.5–4 MB (total working set incl. shared system DLLs about 14–16 MB) |
+| CPU while in the background or minimised | 0 (no timer runs) |
+| CPU while idle with the window open | under 0.1 ms per second |
+| One repaint | about 10 ms (at most once a second for the live readout while focused) |
+| `glasscap.exe` / `glasscap_hook.dll` size | about 430 KB / 210 KB |
 
 Bundled test app (D3D11 and D3D12, `Present` and `Present1`):
 
 | Limit | Mean frame time | Standard deviation |
 |---|---|---|
-| 30 FPS | 33.333 ms | 0.02–0.11 ms |
-| 47.5 FPS | 21.053 ms | 0.02–0.05 ms |
+| 30 FPS | 33.333 ms | 0.02–0.21 ms |
+| 47.5 FPS | 21.053 ms | 0.02–0.12 ms |
+| 240 FPS (D3D11 only) | 4.167 ms | 0.02–0.15 ms |
 
-Cost inside the game: the 1 ms spin per frame; the test app used about 3 % of one
-core at a 30 FPS limit.
+Cost inside the game: a spin of up to 1 ms per frame. The test app, doing no work
+of its own, used about 3 % of one core in total at a 30 FPS limit.
 
 To repeat the test:
 

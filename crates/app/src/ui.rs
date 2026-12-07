@@ -35,10 +35,11 @@ use crate::render::{font, rgba, white, Canvas, Rect};
 /// Client area in logical (96 DPI) pixels.
 const WIDTH: f32 = 360.0;
 const HEIGHT: f32 = 468.0;
-const PRESETS: [u32; 5] = [30, 40, 45, 60, 90];
+const PRESETS: [u32; 6] = [30, 60, 120, 144, 165, 240];
 const MIN_FPS_MILLI: u32 = 10_000;
 const MAX_FPS_MILLI: u32 = 1_000_000;
 const TIMER_LIVE: usize = 1;
+const TIMER_MS: u32 = 1000;
 const ROW: f32 = 44.0;
 const VISIBLE_ROWS: usize = 8;
 
@@ -302,8 +303,15 @@ impl State {
         self.measured = None;
     }
 
-    /// Once a second while active: measure the real frame rate.
-    fn tick(&mut self) {
+    /// Once a second while active: measure the real frame rate. Returns true if
+    /// what the window shows has changed.
+    fn tick(&mut self) -> bool {
+        let before = (self.active, self.measured.map(|f| (f * 10.0).round() as i64));
+        self.measure();
+        before != (self.active, self.measured.map(|f| (f * 10.0).round() as i64))
+    }
+
+    fn measure(&mut self) {
         let Some(pid) = self.selected.as_ref().map(|t| t.pid) else {
             return;
         };
@@ -440,7 +448,7 @@ impl State {
         canvas.text(r(40.0, 234.0, 280.0, 20.0), &frame_time, self.fonts.small, white(0.55), 0);
 
         for (i, preset) in PRESETS.iter().enumerate() {
-            let chip = r(30.0 + i as f32 * 61.0, 266.0, 56.0, 34.0);
+            let chip = r(28.0 + i as f32 * 51.2, 266.0, 48.0, 34.0);
             if self.fps_milli == preset * 1000 {
                 canvas.fill(chip, 17.0 * s, rgba(120, 200, 255, 0.55), rgba(110, 130, 255, 0.40));
                 canvas.rim(chip, 17.0 * s, s, 0.7, 0.2);
@@ -540,14 +548,24 @@ impl State {
 
 // ----- window -----------------------------------------------------------------
 
-/// Starts or stops the live timer to match the state, and repaints.
-unsafe fn refresh(window: HWND) {
-    let wants_timer = with_state(|s| s.active).unwrap_or(false) && IsIconic(window) == 0;
-    if wants_timer {
-        SetTimer(window, TIMER_LIVE, 1000, None);
+/// The live readout only runs while it can be watched: limit active and this
+/// window in the foreground. While playing, the window costs nothing.
+unsafe fn update_timer(window: HWND) {
+    let wanted = with_state(|s| s.active).unwrap_or(false)
+        && IsIconic(window) == 0
+        && GetForegroundWindow() == window;
+    if wanted {
+        SetTimer(window, TIMER_LIVE, TIMER_MS, None);
     } else {
         KillTimer(window, TIMER_LIVE);
+        // A later sample must not average over the pause.
+        with_state(|s| s.live = None);
     }
+}
+
+/// Updates the timer to match the state, and repaints.
+unsafe fn refresh(window: HWND) {
+    update_timer(window);
     InvalidateRect(window, null(), 0);
 }
 
@@ -658,9 +676,15 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_TIMER => {
-            with_state(State::tick);
-            refresh(window);
+            if with_state(State::tick) == Some(true) {
+                refresh(window);
+            }
             0
+        }
+        WM_ACTIVATE => {
+            let result = DefWindowProcW(window, message, wparam, lparam);
+            update_timer(window);
+            result
         }
         WM_SIZE => {
             if wparam as u32 == SIZE_MINIMIZED {
