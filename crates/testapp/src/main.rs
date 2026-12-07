@@ -1,7 +1,7 @@
 //! Presents empty frames as fast as it can and prints frame time statistics
 //! once every two seconds.
 //!
-//! testapp [--d3d12] [--present1] [--seconds N] [--work MS]
+//! testapp [--d3d12] [--present1] [--seconds N] [--work MS] [--offscreen]
 
 use std::time::{Duration, Instant};
 
@@ -18,17 +18,17 @@ unsafe extern "system" fn window_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
     DefWindowProcW(w, m, wp, lp)
 }
 
-unsafe fn make_window() -> Result<HWND> {
+unsafe fn make_window(offscreen: bool) -> Result<HWND> {
     let class = w!("glasscap-testapp");
     let wc = WNDCLASSW { lpfnWndProc: Some(window_proc), lpszClassName: class, ..Default::default() };
     RegisterClassW(&wc);
     CreateWindowExW(
-        Default::default(),
+        if offscreen { WS_EX_NOACTIVATE } else { Default::default() },
         class,
         w!("glasscap testapp"),
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        80,
-        80,
+        if offscreen { -4000 } else { 80 },
+        if offscreen { -4000 } else { 80 },
         480,
         270,
         None,
@@ -120,7 +120,7 @@ fn main() -> Result<()> {
     let work = Duration::from_secs_f64(value("--work", 2.0) / 1000.0);
 
     unsafe {
-        let window = make_window()?;
+        let window = make_window(flag("--offscreen"))?;
         let gfx = create(window, d3d12)?;
         println!(
             "pid={} api={} call={}",

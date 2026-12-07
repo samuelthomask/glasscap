@@ -14,6 +14,9 @@ pub const STATUS_LOADING: u32 = 0;
 pub const STATUS_HOOKED: u32 = 1;
 pub const STATUS_FAILED: u32 = 2;
 
+/// Number of present timestamps kept for the frame time graph.
+pub const HISTORY: usize = 512;
+
 /// All fields are atomics: both processes access them without further locking.
 /// A fresh mapping is zero filled, which means "no limit, not hooked yet".
 #[repr(C)]
@@ -25,8 +28,14 @@ pub struct Shared {
     /// Offsets of `IDXGISwapChain::Present` / `Present1` inside the system dxgi.dll.
     pub present_rva: AtomicU32,
     pub present1_rva: AtomicU32,
-    /// Number of frames presented, written by the hook (used for the live FPS readout).
+    /// Number of frames presented, written by the hook.
     pub frames: AtomicU64,
+    /// QueryPerformanceFrequency, so timestamps can be converted to time.
+    pub qpc_freq: AtomicU64,
+    /// Number of distinct swap chains seen presenting (diagnostic, counts up to 4).
+    pub chains: AtomicU32,
+    /// QueryPerformanceCounter of frame `n` at index `n % HISTORY`, taken after the wait.
+    pub times: [AtomicU64; HISTORY],
 }
 
 pub struct Mapping {
@@ -35,7 +44,20 @@ pub struct Mapping {
 }
 
 fn name(pid: u32) -> Vec<u16> {
-    format!("Local\\glasscap-v1-{pid}\0").encode_utf16().collect()
+    format!("Local\\glasscap-v2-{pid}\0").encode_utf16().collect()
+}
+
+/// True if the process still has the hook of an earlier, incompatible version.
+pub fn has_old_hook(pid: u32) -> bool {
+    let name: Vec<u16> = format!("Local\\glasscap-v1-{pid}\0")
+        .encode_utf16()
+        .collect();
+    let handle = unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(handle) };
+    true
 }
 
 impl Mapping {

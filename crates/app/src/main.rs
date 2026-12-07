@@ -4,6 +4,7 @@ mod inject;
 mod probe;
 mod render;
 mod ui;
+mod view;
 
 use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 

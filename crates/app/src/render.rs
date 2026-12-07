@@ -93,11 +93,6 @@ impl Canvas {
         unsafe { std::slice::from_raw_parts_mut(self.target.bits, (self.w * self.h) as usize) }
     }
 
-    pub fn clear(&mut self, c: Color) {
-        let value = blend(0, c, 1.0);
-        self.pixels().fill(value);
-    }
-
     /// Visits the pixels of `area`, clipped to the canvas.
     fn each(&mut self, area: Rect, mut f: impl FnMut(f32, f32, &mut u32)) {
         let (w, h) = (self.w, self.h);
@@ -111,6 +106,139 @@ impl Canvas {
                 f(x as f32 + 0.5, y as f32 + 0.5, &mut pixels[(y * w + x) as usize]);
             }
         }
+    }
+
+    pub fn len(&self) -> usize {
+        (self.w * self.h) as usize
+    }
+
+    pub fn save(&mut self) -> Vec<u32> {
+        self.pixels().to_vec()
+    }
+
+    /// Copies back what `save` returned for a canvas of the same size.
+    pub fn restore(&mut self, saved: &[u32]) {
+        self.pixels().copy_from_slice(saved);
+    }
+
+    /// Light or dark falling off outside a rounded rectangle, shifted down by `drop`.
+    fn falloff(&mut self, r: Rect, radius: f32, spread: f32, drop: f32, c: Color) {
+        let cast = Rect { y: r.y + drop, ..r };
+        let area = Rect {
+            x: cast.x - spread,
+            y: cast.y - spread,
+            w: cast.w + spread * 2.0,
+            h: cast.h + spread * 2.0,
+        };
+        self.each(area, |x, y, p| {
+            // Nothing under the shape itself: it is translucent glass.
+            let outside = (distance(r, radius, x, y) + 0.5).clamp(0.0, 1.0);
+            if outside > 0.0 {
+                let d = distance(cast, radius, x, y).max(0.0) / spread;
+                if d < 1.0 {
+                    *p = blend(*p, c, outside * (1.0 - d) * (1.0 - d));
+                }
+            }
+        });
+    }
+
+    pub fn shadow(&mut self, r: Rect, radius: f32, spread: f32, drop: f32, alpha: f32) {
+        self.falloff(r, radius, spread, drop, rgba(0, 0, 8, alpha));
+    }
+
+    /// Coloured glow around a shape.
+    pub fn halo(&mut self, r: Rect, radius: f32, spread: f32, c: Color) {
+        self.falloff(r, radius, spread, 0.0, c);
+    }
+
+    /// Anti-aliased line segment with round ends.
+    pub fn stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Color) {
+        let half = width / 2.0;
+        let area = Rect {
+            x: x0.min(x1) - half - 1.0,
+            y: y0.min(y1) - half - 1.0,
+            w: (x1 - x0).abs() + width + 2.0,
+            h: (y1 - y0).abs() + width + 2.0,
+        };
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let length2 = (dx * dx + dy * dy).max(1e-6);
+        self.each(area, |x, y, p| {
+            let t = (((x - x0) * dx + (y - y0) * dy) / length2).clamp(0.0, 1.0);
+            let d = ((x - x0 - t * dx).powi(2) + (y - y0 - t * dy).powi(2)).sqrt();
+            let cover = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                *p = blend(*p, c, cover);
+            }
+        });
+    }
+
+    /// Area chart of `values` spread over the width of `r`. When there are more
+    /// values than pixels, each column shows their full range, so spikes stay visible.
+    pub fn graph(&mut self, r: Rect, values: &[f32], y_of: impl Fn(f32) -> f32, width: f32, c: Color) {
+        let columns = r.w as usize;
+        if values.len() < 2 || columns < 2 {
+            return;
+        }
+        let last = (values.len() - 1) as f32;
+        let at = |column: usize| column as f32 / (columns - 1) as f32 * last;
+        let sample = |i: f32| {
+            let low = i as usize;
+            let high = (low + 1).min(values.len() - 1);
+            values[low] + (values[high] - values[low]) * (i - low as f32)
+        };
+        let mut previous = y_of(values[0]);
+        for column in 0..columns {
+            let (from, to) = (at(column), at((column + 1).min(columns - 1)));
+            let y = y_of(sample(from));
+            let (mut top, mut bottom) = (previous.min(y), previous.max(y));
+            for &v in &values[from.ceil() as usize..=(to as usize).min(values.len() - 1)] {
+                top = top.min(y_of(v));
+                bottom = bottom.max(y_of(v));
+            }
+            previous = y;
+            let x = r.x + column as f32;
+            let half = width / 2.0;
+            let floor = r.y + r.h;
+            let area = Rect { x, y: top - half - 1.0, w: 1.0, h: floor - top + width + 2.0 };
+            self.each(area, |_, py, p| {
+                if py > y && py < floor {
+                    let fade = 1.0 - (py - y) / (floor - y);
+                    *p = blend(*p, c, 0.26 * fade);
+                }
+                let cover = (py - (top - half) + 0.5)
+                    .min(bottom + half - py + 0.5)
+                    .clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    *p = blend(*p, c, cover);
+                }
+            });
+        }
+    }
+
+    /// The canvas composited over a flat colour, as a BMP file.
+    #[cfg(test)]
+    pub fn to_bmp(&mut self, behind: [u8; 3]) -> Vec<u8> {
+        let (w, h) = (self.w, self.h);
+        let size = 54 + self.len() * 4;
+        let mut out = Vec::with_capacity(size);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&(-h).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&[0; 24]);
+        for &p in self.pixels().iter() {
+            let keep = 255 - (p >> 24);
+            for (shift, back) in [(0, behind[2]), (8, behind[1]), (16, behind[0])] {
+                out.push((((p >> shift) & 0xff) + back as u32 * keep / 255).min(255) as u8);
+            }
+            out.push(255);
+        }
+        out
     }
 
     /// Soft round light, used for the coloured depth behind the glass.
@@ -147,8 +275,9 @@ impl Canvas {
         });
     }
 
-    /// Outline, brighter at the top like light catching the edge of glass.
-    pub fn rim(&mut self, r: Rect, radius: f32, width: f32, top: f32, bottom: f32) {
+    /// Edge of a glass shape: light catches it where it faces the top left, and
+    /// leaves it again at the bottom right.
+    pub fn rim(&mut self, r: Rect, radius: f32, width: f32, key: f32, base: f32) {
         let edge = radius.max(width) + 1.0;
         let (across, down) = (r.x + edge..r.x + r.w - edge, r.y + edge..r.y + r.h - edge);
         self.each(r, |x, y, p| {
@@ -159,18 +288,119 @@ impl Canvas {
             let outer = (0.5 - d).clamp(0.0, 1.0);
             let inner = (0.5 - (d + width)).clamp(0.0, 1.0);
             if outer > inner {
-                let t = ((y - r.y) / r.h).clamp(0.0, 1.0);
-                // Fade quickly from the top, with a faint reflection at the bottom.
-                let a = bottom + (top - bottom) * (1.0 - t).powi(3) + bottom * t.powi(4);
-                *p = blend(*p, white(a), outer - inner);
+                let (nx, ny) = normal(r, radius, x, y);
+                *p = blend(*p, white(base + key * light(nx, ny)), outer - inner);
             }
         });
     }
 
-    /// A pane of glass: translucent body plus rim.
-    pub fn glass(&mut self, r: Rect, radius: f32, strength: f32, scale: f32) {
-        self.fill(r, radius, white(0.11 * strength), white(0.045 * strength));
-        self.rim(r, radius, scale.max(1.0), 0.42 * strength, 0.09 * strength);
+    /// Flowing blue ribbons, the scene the glass bends. `opacity` below 1 lets
+    /// the blurred desktop show through.
+    pub fn wallpaper(&mut self, opacity: f32) {
+        let (w, h) = (self.w as f32, self.h as f32);
+        // Centre line (height, slope, wave, frequency, phase), half width and colour.
+        const RIBBONS: [(f32, f32, f32, f32, f32, f32, [u8; 3], f32); 5] = [
+            (0.05, 0.22, 0.060, 4.2, 0.4, 0.150, [28, 92, 205], 0.85),
+            (0.30, -0.20, 0.075, 3.4, 2.3, 0.110, [20, 58, 215], 0.95),
+            (0.46, 0.26, 0.055, 5.0, 4.0, 0.070, [72, 168, 255], 0.90),
+            (0.66, -0.16, 0.090, 3.0, 0.9, 0.150, [22, 70, 190], 0.90),
+            (0.93, -0.22, 0.050, 4.4, 3.1, 0.100, [96, 190, 240], 0.75),
+        ];
+        let pixels = self.pixels();
+        for (i, p) in pixels.iter_mut().enumerate() {
+            let u = (i % w as usize) as f32 / w;
+            let v = (i / w as usize) as f32 / h;
+            let mut c = [7.0 + 5.0 * v, 13.0 + 11.0 * v, 36.0 + 34.0 * v];
+            for (y, slope, wave, freq, phase, half, colour, strength) in RIBBONS {
+                let centre = y + slope * (u - 0.5) + wave * (u * freq + phase).sin();
+                let t = (v - centre) / half;
+                if t.abs() < 1.25 {
+                    // Crisp upper edge, long soft tail: reads as a fold of silk.
+                    let body = if t < 0.0 {
+                        ((t + 1.0) / 0.12).clamp(0.0, 1.0) * (1.0 + t * 0.35)
+                    } else {
+                        (1.0 - t / 1.25).powi(2)
+                    };
+                    let crest = (1.0 - ((t + 0.93) / 0.045).abs()).max(0.0);
+                    for k in 0..3 {
+                        c[k] += (colour[k] as f32 - c[k]) * body * strength;
+                        c[k] += (235.0 - c[k]) * crest * 0.50;
+                    }
+                }
+            }
+            let a = opacity;
+            let channel = |v: f32| (v.clamp(0.0, 255.0) * a + 0.5) as u32;
+            *p = ((a * 255.0) as u32) << 24 | channel(c[0]) << 16 | channel(c[1]) << 8 | channel(c[2]);
+        }
+    }
+
+    /// A blurred copy of the canvas (three box passes, close to a Gaussian).
+    pub fn blurred(&mut self, radius: usize) -> Vec<u32> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let mut a = self.save();
+        let mut b = a.clone();
+        for _ in 0..3 {
+            for y in 0..h {
+                box_pass(&a, &mut b, y * w, 1, w, radius);
+            }
+            for x in 0..w {
+                box_pass(&b, &mut a, x, w, h, radius);
+            }
+        }
+        a
+    }
+
+    /// A thick pane of clear glass over `behind`: it shows what is behind it,
+    /// bends it near the edge with a little colour fringing, and catches light
+    /// on the rim. `bevel` is the width of the curved border.
+    pub fn lens(&mut self, r: Rect, radius: f32, bevel: f32, behind: &[u32], scale: f32) {
+        self.shadow(r, radius, 16.0 * scale, 7.0 * scale, 0.38);
+        let (w, h) = (self.w, self.h);
+        let sample = |x: f32, y: f32| {
+            let x = (x as i32).clamp(0, w - 1);
+            let y = (y as i32).clamp(0, h - 1);
+            behind[(y * w + x) as usize]
+        };
+        self.each(r, |x, y, p| {
+            let d = distance(r, radius, x, y);
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                return;
+            }
+            // 0 in the flat middle, 1 at the very edge.
+            let curve = (1.0 + d / bevel).clamp(0.0, 1.0);
+            let mut glass = sample(x, y);
+            let (mut nx, mut ny) = (0.0, 0.0);
+            if curve > 0.0 {
+                (nx, ny) = normal(r, radius, x, y);
+                let bend = curve * curve * bevel * 1.5;
+                let take = |factor: f32, shift: u32| {
+                    sample(x - nx * bend * factor, y - ny * bend * factor) & (0xff << shift)
+                };
+                glass = (sample(x - nx * bend, y - ny * bend) & 0xff00_0000)
+                    | take(1.18, 16)
+                    | take(1.0, 8)
+                    | take(0.82, 0);
+            }
+            // Slight milkiness, brighter toward the top.
+            let milk = 0.035 + 0.045 * (1.0 - (y - r.y) / r.h).powi(2);
+            glass = blend(glass, white(milk + 0.16 * curve.powi(4)), 1.0);
+            if curve > 0.55 {
+                // Iridescence: cool toward one diagonal, violet toward the other.
+                let side = nx * 0.7 - ny * 0.7;
+                let tint = if side > 0.0 {
+                    rgba(70, 235, 255, 0.30)
+                } else {
+                    rgba(190, 110, 255, 0.30)
+                };
+                glass = blend(glass, tint, side.abs() * ((curve - 0.55) / 0.45).powi(2));
+            }
+            let rim = (1.0 + (d + 0.25) / (1.4 * scale)).clamp(0.0, 1.0);
+            if rim > 0.0 {
+                glass = blend(glass, white(0.10 + 0.78 * light(nx, ny)), rim);
+            }
+            *p = lerp_pixel(*p, glass, cover);
+        });
     }
 
     /// Draws one line of text, vertically centred in `r`. `align`: -1 left, 0 centre, 1 right.
@@ -270,4 +500,53 @@ fn blend(dst: u32, c: Color, coverage: f32) -> u32 {
         ((src * a + d * keep + 0.5) as u32).min(255) << shift
     };
     channel(24, 255.0) | channel(16, c.r as f32) | channel(8, c.g as f32) | channel(0, c.b as f32)
+}
+
+/// Unit vector pointing out of the rounded rectangle at (x, y).
+fn normal(r: Rect, radius: f32, x: f32, y: f32) -> (f32, f32) {
+    let dx = distance(r, radius, x + 1.0, y) - distance(r, radius, x - 1.0, y);
+    let dy = distance(r, radius, x, y + 1.0) - distance(r, radius, x, y - 1.0);
+    let length = (dx * dx + dy * dy).sqrt().max(1e-6);
+    (dx / length, dy / length)
+}
+
+/// How strongly an edge facing (nx, ny) catches the light.
+fn light(nx: f32, ny: f32) -> f32 {
+    let facing = -(nx * 0.6 + ny * 0.8);
+    if facing > 0.0 {
+        facing.powi(3)
+    } else {
+        0.65 * (-facing).powi(3)
+    }
+}
+
+fn lerp_pixel(a: u32, b: u32, t: f32) -> u32 {
+    if t >= 1.0 {
+        return b;
+    }
+    let channel = |shift: u32| {
+        let (a, b) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
+        ((a + (b - a) * t + 0.5) as u32) << shift
+    };
+    channel(24) | channel(16) | channel(8) | channel(0)
+}
+
+/// Sliding window average along one row or column of `len` pixels.
+fn box_pass(src: &[u32], dst: &mut [u32], start: usize, step: usize, len: usize, radius: usize) {
+    let at = |i: isize| src[start + i.clamp(0, len as isize - 1) as usize * step];
+    let window = (radius * 2 + 1) as u32;
+    let mut sum = [0u32; 4];
+    for i in -(radius as isize)..=radius as isize {
+        let p = at(i);
+        for (k, total) in sum.iter_mut().enumerate() {
+            *total += (p >> (k * 8)) & 0xff;
+        }
+    }
+    for i in 0..len {
+        dst[start + i * step] = (0..4).fold(0, |out, k| out | (sum[k] / window) << (k * 8));
+        let (add, sub) = (at((i + radius + 1) as isize), at(i as isize - radius as isize));
+        for (k, total) in sum.iter_mut().enumerate() {
+            *total = *total + ((add >> (k * 8)) & 0xff) - ((sub >> (k * 8)) & 0xff);
+        }
+    }
 }

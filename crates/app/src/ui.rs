@@ -7,12 +7,12 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use glasscap_common::{Mapping, STATUS_HOOKED};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use glasscap_common::{Mapping, Shared, HISTORY, STATUS_HOOKED};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Globalization::GetUserDefaultLangID;
 use windows_sys::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,27 +21,27 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_UP,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_F4, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::inject;
-use crate::render::{font, rgba, white, Canvas, Rect};
+use crate::render::{font, Canvas, Rect};
+use crate::view::{self, HEADER, HEIGHT, WIDTH};
 
-/// Client area in logical (96 DPI) pixels.
-const WIDTH: f32 = 360.0;
-const HEIGHT: f32 = 468.0;
-const PRESETS: [u32; 6] = [30, 60, 120, 144, 165, 240];
+pub const PRESETS: [u32; 6] = [30, 60, 120, 144, 165, 240];
 const MIN_FPS_MILLI: u32 = 10_000;
 const MAX_FPS_MILLI: u32 = 1_000_000;
 const TIMER_LIVE: usize = 1;
 const TIMER_MS: u32 = 1000;
-const ROW: f32 = 44.0;
-const VISIBLE_ROWS: usize = 8;
+pub const ROW: f32 = 44.0;
+pub const VISIBLE_ROWS: usize = 8;
+/// Frames shown in the graph.
+const GRAPH_FRAMES: usize = 240;
 
 /// Parses "30" or "29,97" into 1/1000 FPS, within the supported range.
 pub fn parse_fps(text: &str) -> Option<u32> {
@@ -58,14 +58,58 @@ pub fn format_fps(milli: u32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-struct Target {
-    pid: u32,
-    exe: String,
-    title: String,
+pub struct Target {
+    pub pid: u32,
+    pub exe: String,
+    pub title: String,
+}
+
+/// Summary of the frame times in the graph, in milliseconds.
+pub struct Stats {
+    pub mean: f32,
+    pub deviation: f32,
+    pub p99: f32,
+    pub max: f32,
+}
+
+impl Stats {
+    pub fn of(times: &[f32]) -> Option<Stats> {
+        if times.is_empty() {
+            return None;
+        }
+        let n = times.len() as f32;
+        let mean = times.iter().sum::<f32>() / n;
+        let deviation = (times.iter().map(|t| (t - mean).powi(2)).sum::<f32>() / n).sqrt();
+        let mut sorted = times.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        Some(Stats {
+            mean,
+            deviation,
+            p99: sorted[((n - 1.0) * 0.99) as usize],
+            max: sorted[sorted.len() - 1],
+        })
+    }
+}
+
+/// Times between the most recent presents recorded by the hook.
+fn frame_times(shared: &Shared) -> Vec<f32> {
+    let frames = shared.frames.load(Ordering::Acquire);
+    let freq = shared.qpc_freq.load(Ordering::Relaxed);
+    // The oldest slots may be overwritten while reading, so stay clear of them.
+    let count = (GRAPH_FRAMES.min(HISTORY / 2) as u64).min(frames.saturating_sub(1));
+    if freq == 0 {
+        return Vec::new();
+    }
+    let time = |n: u64| shared.times[n as usize % HISTORY].load(Ordering::Relaxed);
+    (frames - count..frames)
+        .map(|n| (time(n).saturating_sub(time(n - 1)) as f64 * 1000.0 / freq as f64) as f32)
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Hit {
+pub enum Hit {
+    Minimize,
+    Close,
     Selector,
     Row(usize),
     Minus,
@@ -75,33 +119,37 @@ enum Hit {
     Toggle,
 }
 
-struct Fonts {
-    title: HFONT,
-    body: HFONT,
-    strong: HFONT,
-    small: HFONT,
-    huge: HFONT,
+pub struct Fonts {
+    pub title: HFONT,
+    pub body: HFONT,
+    pub strong: HFONT,
+    pub small: HFONT,
+    pub huge: HFONT,
 }
 
-struct State {
+pub struct State {
     czech: bool,
-    scale: f32,
-    glass: bool,
+    pub scale: f32,
+    pub glass: bool,
     canvas: Option<Canvas>,
-    fonts: Fonts,
-    targets: Vec<Target>,
-    selected: Option<Target>,
-    list_open: bool,
-    scroll: usize,
-    fps_milli: u32,
+    /// Cached unchanging part of the picture.
+    pub backdrop: Option<Vec<u32>>,
+    pub fonts: Fonts,
+    pub targets: Vec<Target>,
+    pub selected: Option<Target>,
+    pub list_open: bool,
+    pub scroll: usize,
+    pub fps_milli: u32,
     /// Digits being typed, if any.
-    typed: Option<String>,
-    active: bool,
-    message: String,
+    pub typed: Option<String>,
+    pub active: bool,
+    pub message: String,
     live: Option<(Instant, u64)>,
-    measured: Option<f64>,
-    hover: Option<Hit>,
-    zones: Vec<(Rect, Hit)>,
+    pub measured: Option<f64>,
+    pub history: Vec<f32>,
+    pub stats: Option<Stats>,
+    pub hover: Option<Hit>,
+    pub zones: Vec<(Rect, Hit)>,
 }
 
 thread_local! {
@@ -222,7 +270,39 @@ fn list_targets(preferred: &str) -> Vec<Target> {
 // ----- state changes ----------------------------------------------------------
 
 impl State {
-    fn tr(&self, cs: &'static str, en: &'static str) -> &'static str {
+    pub fn new(czech: bool, scale: f32, glass: bool, fps_milli: u32) -> State {
+        State {
+            czech,
+            scale,
+            glass,
+            canvas: None,
+            backdrop: None,
+            fonts: make_fonts(scale),
+            targets: Vec::new(),
+            selected: None,
+            list_open: false,
+            scroll: 0,
+            fps_milli,
+            typed: None,
+            active: false,
+            message: String::new(),
+            live: None,
+            measured: None,
+            history: Vec::new(),
+            stats: None,
+            hover: None,
+            zones: Vec::new(),
+        }
+    }
+
+    fn forget_measurements(&mut self) {
+        self.live = None;
+        self.measured = None;
+        self.history.clear();
+        self.stats = None;
+    }
+
+    pub fn tr(&self, cs: &'static str, en: &'static str) -> &'static str {
         if self.czech {
             cs
         } else {
@@ -233,8 +313,7 @@ impl State {
     fn select(&mut self, target: Target) {
         self.list_open = false;
         self.message.clear();
-        self.live = None;
-        self.measured = None;
+        self.forget_measurements();
         // The limit may still be running from an earlier run of this app.
         self.active = false;
         if let Some(mapping) = Mapping::open(target.pid) {
@@ -299,16 +378,16 @@ impl State {
                 self.message = e.message(self.czech).into();
             }
         }
-        self.live = None;
-        self.measured = None;
+        self.forget_measurements();
     }
 
-    /// Once a second while active: measure the real frame rate. Returns true if
-    /// what the window shows has changed.
+    /// Once a second while the readout runs: measure the real frame rate.
+    /// Returns true if the window needs repainting.
     fn tick(&mut self) -> bool {
-        let before = (self.active, self.measured.map(|f| (f * 10.0).round() as i64));
+        let was_active = self.active;
+        let had_graph = self.stats.is_some();
         self.measure();
-        before != (self.active, self.measured.map(|f| (f * 10.0).round() as i64))
+        was_active != self.active || had_graph || self.stats.is_some()
     }
 
     fn measure(&mut self) {
@@ -318,7 +397,7 @@ impl State {
         if exe_name(pid).is_none() {
             self.active = false;
             self.selected = None;
-            self.live = None;
+            self.forget_measurements();
             self.message = self.tr("Hra byla ukončena", "The game has exited").into();
             return;
         }
@@ -331,8 +410,18 @@ impl State {
                 if seconds < 0.8 {
                     return;
                 }
-                self.measured = Some(frames.wrapping_sub(before) as f64 / seconds);
+                let new = frames.wrapping_sub(before);
+                self.measured = Some(new as f64 / seconds);
+                // Without new frames the recorded times are stale.
+                self.history = if new == 0 {
+                    Vec::new()
+                } else {
+                    frame_times(mapping.shared())
+                };
+            } else {
+                self.history = frame_times(mapping.shared());
             }
+            self.stats = Stats::of(&self.history);
             self.live = Some((now, frames));
         }
     }
@@ -395,152 +484,6 @@ impl State {
         }
     }
 
-    // ----- drawing ------------------------------------------------------------
-
-    fn paint(&mut self, canvas: &mut Canvas) {
-        let s = self.scale;
-        let r = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * s, y: y * s, w: w * s, h: h * s };
-        self.zones.clear();
-
-        // Without acrylic (Windows 10) the background has to be opaque.
-        canvas.clear(if self.glass { rgba(16, 18, 28, 0.35) } else { rgba(24, 26, 36, 1.0) });
-        canvas.glow(40.0 * s, 30.0 * s, 230.0 * s, rgba(70, 190, 255, 0.30));
-        canvas.glow(350.0 * s, 250.0 * s, 240.0 * s, rgba(160, 100, 255, 0.28));
-        canvas.glow(60.0 * s, 460.0 * s, 200.0 * s, rgba(255, 90, 160, 0.16));
-
-        canvas.text(r(22.0, 10.0, 300.0, 34.0), "glasscap", self.fonts.title, white(0.96), -1);
-        let subtitle = self.tr("Rovnoměrný limit FPS", "Even frame pacing");
-        canvas.text(r(23.0, 42.0, 300.0, 18.0), subtitle, self.fonts.small, white(0.55), -1);
-
-        // Game selector.
-        let selector = r(16.0, 70.0, 328.0, 58.0);
-        canvas.glass(selector, 18.0 * s, self.strength(Hit::Selector), s);
-        match &self.selected {
-            Some(t) => {
-                canvas.text(r(32.0, 79.0, 266.0, 20.0), &t.exe, self.fonts.strong, white(0.95), -1);
-                let detail = format!("PID {}  ·  {}", t.pid, t.title);
-                canvas.text(r(32.0, 100.0, 266.0, 18.0), &detail, self.fonts.small, white(0.55), -1);
-            }
-            None => {
-                let text = self.tr("Vyberte hru…", "Choose a game…");
-                canvas.text(r(32.0, 70.0, 266.0, 58.0), text, self.fonts.strong, white(0.8), -1);
-            }
-        }
-        canvas.text(r(302.0, 70.0, 28.0, 56.0), "▾", self.fonts.strong, white(0.6), 0);
-        self.zones.push((selector, Hit::Selector));
-
-        // Frame rate.
-        canvas.glass(r(16.0, 140.0, 328.0, 176.0), 24.0 * s, 1.0, s);
-        for (hit, x, label) in [(Hit::Minus, 32.0, "−"), (Hit::Plus, 280.0, "+")] {
-            let button = r(x, 172.0, 48.0, 48.0);
-            canvas.glass(button, 24.0 * s, self.strength(hit) * 1.2, s);
-            canvas.text(r(x, 170.0, 48.0, 48.0), label, self.fonts.title, white(0.9), 0);
-            self.zones.push((button, hit));
-        }
-        let value = r(88.0, 154.0, 184.0, 80.0);
-        let (number, colour) = match &self.typed {
-            Some(t) => (format!("{t}|"), rgba(140, 215, 255, 1.0)),
-            None => (format_fps(self.fps_milli), white(0.98)),
-        };
-        canvas.text(value, &number, self.fonts.huge, colour, 0);
-        self.zones.push((value, Hit::Value));
-        let frame_time = format!("FPS  ·  {:.2} ms", 1_000_000.0 / self.fps_milli as f64);
-        canvas.text(r(40.0, 234.0, 280.0, 20.0), &frame_time, self.fonts.small, white(0.55), 0);
-
-        for (i, preset) in PRESETS.iter().enumerate() {
-            let chip = r(28.0 + i as f32 * 51.2, 266.0, 48.0, 34.0);
-            if self.fps_milli == preset * 1000 {
-                canvas.fill(chip, 17.0 * s, rgba(120, 200, 255, 0.55), rgba(110, 130, 255, 0.40));
-                canvas.rim(chip, 17.0 * s, s, 0.7, 0.2);
-            } else {
-                canvas.glass(chip, 17.0 * s, self.strength(Hit::Preset(i)), s);
-            }
-            canvas.text(chip, &preset.to_string(), self.fonts.strong, white(0.92), 0);
-            self.zones.push((chip, Hit::Preset(i)));
-        }
-
-        // Main button.
-        let button = r(16.0, 332.0, 328.0, 56.0);
-        let lift = if self.hover == Some(Hit::Toggle) { 0.1 } else { 0.0 };
-        let (top, bottom, label) = if self.active {
-            (
-                white(0.16 + lift),
-                white(0.07 + lift),
-                self.tr("Vypnout limit", "Turn limit off"),
-            )
-        } else {
-            (
-                rgba(80, 180, 255, 0.82 + lift),
-                rgba(115, 90, 240, 0.82 + lift),
-                self.tr("Zapnout limit", "Turn limit on"),
-            )
-        };
-        canvas.fill(button, 28.0 * s, top, bottom);
-        canvas.rim(button, 28.0 * s, s, 0.75, 0.18);
-        canvas.text(button, label, self.fonts.strong, white(0.98), 0);
-        self.zones.push((button, Hit::Toggle));
-
-        // Status.
-        let (status, colour) = if !self.message.is_empty() {
-            (self.message.clone(), rgba(255, 170, 150, 0.98))
-        } else if self.active {
-            let text = match self.measured {
-                Some(f) if f > 0.0 => format!("●  {}  ·  {f:.1} FPS", self.tr("Aktivní", "Active")),
-                Some(_) => self
-                    .tr("●  Aktivní · žádné DXGI snímky", "●  Active · no DXGI frames seen")
-                    .into(),
-                None => format!("●  {}", self.tr("Aktivní", "Active")),
-            };
-            (text, rgba(140, 240, 190, 0.95))
-        } else {
-            (self.tr("○  Vypnuto", "○  Off").into(), white(0.55))
-        };
-        canvas.text(r(16.0, 400.0, 328.0, 22.0), &status, self.fonts.body, colour, 0);
-        let hint = if self.active {
-            self.tr("Okno můžete zavřít, limit zůstane.", "You can close this window; the limit stays.")
-        } else {
-            self.tr("Jen pro hry bez anti-cheatu.", "Only for games without anti-cheat.")
-        };
-        canvas.text(r(16.0, 434.0, 328.0, 20.0), hint, self.fonts.small, white(0.42), 0);
-
-        if self.list_open {
-            self.paint_list(canvas);
-        }
-    }
-
-    fn paint_list(&mut self, canvas: &mut Canvas) {
-        let s = self.scale;
-        let r = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * s, y: y * s, w: w * s, h: h * s };
-        self.zones.clear();
-        let rows = self.targets.len().clamp(1, VISIBLE_ROWS);
-        let panel = r(16.0, 70.0, 328.0, rows as f32 * ROW + 16.0);
-        canvas.fill(panel, 18.0 * s, rgba(30, 33, 48, 0.97), rgba(22, 24, 36, 0.98));
-        canvas.rim(panel, 18.0 * s, s, 0.5, 0.15);
-        if self.targets.is_empty() {
-            let text = self.tr("Žádná okna", "No windows");
-            canvas.text(r(16.0, 78.0, 328.0, ROW), text, self.fonts.body, white(0.7), 0);
-        }
-        for (slot, i) in (self.scroll..self.targets.len()).take(VISIBLE_ROWS).enumerate() {
-            let y = 78.0 + slot as f32 * ROW;
-            let row = r(24.0, y, 312.0, ROW);
-            if self.hover == Some(Hit::Row(i)) {
-                canvas.fill(row, 12.0 * s, white(0.16), white(0.09));
-            }
-            let t = &self.targets[i];
-            canvas.text(r(36.0, y + 4.0, 290.0, 18.0), &t.exe, self.fonts.strong, white(0.95), -1);
-            canvas.text(r(36.0, y + 23.0, 290.0, 16.0), &t.title, self.fonts.small, white(0.55), -1);
-            self.zones.push((row, Hit::Row(i)));
-        }
-    }
-
-    fn strength(&self, hit: Hit) -> f32 {
-        if self.hover == Some(hit) {
-            1.7
-        } else {
-            1.0
-        }
-    }
-
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         self.zones.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, h)| h)
     }
@@ -581,6 +524,25 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => 1,
+        // The whole window is client area: no system title bar.
+        WM_NCCALCSIZE if wparam != 0 => 0,
+        WM_NCHITTEST => {
+            let (x, y) = point(lparam);
+            let mut p = POINT { x: x as i32, y: y as i32 };
+            ScreenToClient(window, &mut p);
+            let (x, y) = (p.x as f32, p.y as f32);
+            let drag = with_state(|s| y < HEADER * s.scale && !s.list_open && s.hit(x, y).is_none());
+            if drag == Some(true) {
+                HTCAPTION as LRESULT
+            } else {
+                HTCLIENT as LRESULT
+            }
+        }
+        // Without a system menu Alt+F4 has to be handled here.
+        WM_SYSKEYDOWN if wparam as u16 == VK_F4 => {
+            DestroyWindow(window);
+            0
+        }
         WM_PAINT => {
             let mut paint: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(window, &mut paint);
@@ -592,7 +554,7 @@ unsafe extern "system" fn window_proc(
                     Some(c) if c.w == w && c.h == h => c,
                     _ => Canvas::new(w, h),
                 };
-                state.paint(&mut canvas);
+                view::paint(state, &mut canvas);
                 BitBlt(dc, 0, 0, w, h, canvas.dc(), 0, 0, SRCCOPY);
                 state.canvas = Some(canvas);
             });
@@ -627,14 +589,25 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
             // Injecting takes a moment; show the wait cursor meanwhile.
-            let old = SetCursor(LoadCursorW(null_mut(), IDC_WAIT));
-            with_state(|s| {
-                let hit = s.hit(x, y);
-                s.click(hit);
-                s.hover = None;
-            });
-            SetCursor(old);
-            refresh(window);
+            // The window calls re-enter this procedure, so not under the borrow.
+            match with_state(|s| s.hit(x, y)).flatten() {
+                Some(Hit::Close) => {
+                    DestroyWindow(window);
+                }
+                Some(Hit::Minimize) => {
+                    with_state(|s| s.hover = None);
+                    ShowWindow(window, SW_MINIMIZE);
+                }
+                hit => {
+                    let old = SetCursor(LoadCursorW(null_mut(), IDC_WAIT));
+                    with_state(|s| {
+                        s.click(hit);
+                        s.hover = None;
+                    });
+                    SetCursor(old);
+                    refresh(window);
+                }
+            }
             0
         }
         WM_MOUSEWHEEL => {
@@ -692,7 +665,8 @@ unsafe extern "system" fn window_proc(
                 // Drop the back buffers while nothing is visible.
                 with_state(|s| {
                     s.canvas = None;
-                    s.live = None;
+                    s.backdrop = None;
+                    s.forget_measurements();
                 });
             } else {
                 refresh(window);
@@ -703,6 +677,7 @@ unsafe extern "system" fn window_proc(
             with_state(|s| {
                 s.scale = GetDpiForWindow(window) as f32 / 96.0;
                 s.fonts = make_fonts(s.scale);
+                s.backdrop = None;
             });
             let r = &*(lparam as *const RECT);
             SetWindowPos(
@@ -710,8 +685,8 @@ unsafe extern "system" fn window_proc(
                 null_mut(),
                 r.left,
                 r.top,
-                r.right - r.left,
-                r.bottom - r.top,
+                (WIDTH * GetDpiForWindow(window) as f32 / 96.0).round() as i32,
+                (HEIGHT * GetDpiForWindow(window) as f32 / 96.0).round() as i32,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             refresh(window);
@@ -747,18 +722,15 @@ pub fn run() {
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         wc.hbrBackground = GetStockObject(BLACK_BRUSH) as HBRUSH;
         wc.lpszClassName = class.as_ptr();
+        // Resource 1 is the application icon.
+        wc.hIcon = LoadIconW(instance, 1 as *const u16);
         RegisterClassExW(&wc);
 
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        // Caption style for rounded corners, shadow and animations; without a
+        // system menu DWM draws no caption buttons of its own.
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX;
         let dpi = GetDpiForSystem();
         let scale = dpi as f32 / 96.0;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: (WIDTH * scale).round() as i32,
-            bottom: (HEIGHT * scale).round() as i32,
-        };
-        AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi);
         let window = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -766,8 +738,8 @@ pub fn run() {
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            (WIDTH * scale).round() as i32,
+            (HEIGHT * scale).round() as i32,
             null_mut(),
             null_mut(),
             instance,
@@ -778,6 +750,8 @@ pub fn run() {
         }
 
         set_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE as i32, 1);
+        // 2 = DWMWCP_ROUND.
+        set_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as i32, 2);
         // 3 = DWMSBT_TRANSIENTWINDOW (acrylic).
         let glass = set_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE as i32, 3);
         if glass {
@@ -791,26 +765,9 @@ pub fn run() {
         }
 
         let (exe, fps_milli) = load_settings();
-        let mut state = State {
-            // Regional settings, not display language: primary language 0x05 = Czech.
-            czech: GetUserDefaultLangID() & 0x3ff == 0x05,
-            scale,
-            glass,
-            canvas: None,
-            fonts: make_fonts(scale),
-            targets: Vec::new(),
-            selected: None,
-            list_open: false,
-            scroll: 0,
-            fps_milli,
-            typed: None,
-            active: false,
-            message: String::new(),
-            live: None,
-            measured: None,
-            hover: None,
-            zones: Vec::new(),
-        };
+        // Regional settings, not display language: primary language 0x05 = Czech.
+        let czech = GetUserDefaultLangID() & 0x3ff == 0x05;
+        let mut state = State::new(czech, scale, glass, fps_milli);
         // Preselect the game used last time, if it is running.
         if !exe.is_empty() {
             if let Some(target) = list_targets(&exe)
@@ -822,6 +779,16 @@ pub fn run() {
         }
         STATE.with(|s| *s.borrow_mut() = Some(state));
 
+        // Recompute the frame now that WM_NCCALCSIZE removes it.
+        SetWindowPos(
+            window,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
         ShowWindow(window, SW_SHOWNORMAL);
         refresh(window);
 

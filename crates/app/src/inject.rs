@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use glasscap_common::{Mapping, HOOK_DLL_NAME, STATUS_FAILED, STATUS_HOOKED, STATUS_LOADING};
+use glasscap_common::{has_old_hook, Mapping, HOOK_DLL_NAME, STATUS_FAILED, STATUS_HOOKED, STATUS_LOADING};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -33,6 +33,7 @@ pub enum Error {
     Probe,
     Inject,
     Hook,
+    OldHook,
 }
 
 impl Error {
@@ -55,6 +56,10 @@ impl Error {
             Error::Hook => (
                 "Hook selhal – restartujte hru",
                 "Hooking failed - restart the game",
+            ),
+            Error::OldHook => (
+                "Restartujte hru (běží v ní starší verze)",
+                "Restart the game (it runs an older version)",
             ),
         };
         if czech {
@@ -97,6 +102,9 @@ pub fn pids_by_name(name: &str) -> Vec<u32> {
 /// Sets the limit for process `pid` (`fps_milli` = 0 turns it off), injecting
 /// the hook first if the process does not have it yet.
 pub fn apply(pid: u32, fps_milli: u32) -> Result<(), Error> {
+    if has_old_hook(pid) {
+        return Err(Error::OldHook);
+    }
     if fps_milli == 0 {
         // Nothing to do for a process that was never hooked.
         if let Some(mapping) = Mapping::open(pid) {

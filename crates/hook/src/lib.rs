@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use glasscap_common::{Mapping, Shared, STATUS_FAILED, STATUS_HOOKED};
+use glasscap_common::{Mapping, Shared, HISTORY, STATUS_FAILED, STATUS_HOOKED};
 use limiter::Limiter;
 use minhook::MinHook;
 use windows_sys::Win32::Foundation::{CloseHandle, HINSTANCE};
@@ -30,6 +30,7 @@ static PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PRESENT1: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SHARED: OnceLock<SharedRef> = OnceLock::new();
 static LIMITER: Mutex<Option<Limiter>> = Mutex::new(None);
+static CHAINS: [AtomicPtr<c_void>; 4] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 4];
 
 struct SharedRef(Mapping);
 // `Shared` consists of atomics only and the mapping is never unmapped.
@@ -41,11 +42,12 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
-fn on_present(flags: u32, original: impl FnOnce() -> i32) -> i32 {
+fn on_present(chain: *mut c_void, flags: u32, original: impl FnOnce() -> i32) -> i32 {
     let outer = DEPTH.get() == 0;
     DEPTH.set(DEPTH.get() + 1);
     if outer && flags & DXGI_PRESENT_TEST == 0 {
         if let Some(shared) = SHARED.get().map(|s| s.0.shared()) {
+            count_chain(shared, chain);
             limit(shared);
         }
     }
@@ -54,19 +56,39 @@ fn on_present(flags: u32, original: impl FnOnce() -> i32) -> i32 {
     result
 }
 
+fn count_chain(shared: &Shared, chain: *mut c_void) {
+    for (i, slot) in CHAINS.iter().enumerate() {
+        match slot.compare_exchange(
+            std::ptr::null_mut(),
+            chain,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return shared.chains.store(i as u32 + 1, Ordering::Relaxed),
+            Err(seen) if seen == chain => return,
+            Err(_) => {}
+        }
+    }
+}
+
 fn limit(shared: &Shared) {
     // A second thread presenting at the same time is not queued behind the wait.
     if let Ok(mut limiter) = LIMITER.try_lock() {
-        limiter
-            .get_or_insert_with(Limiter::new)
-            .wait(shared.fps_milli.load(Ordering::Relaxed));
-        shared.frames.fetch_add(1, Ordering::Relaxed);
+        let limiter = limiter.get_or_insert_with(Limiter::new);
+        limiter.wait(shared.fps_milli.load(Ordering::Relaxed));
+        // Only this thread writes while the lock is held.
+        let frame = shared.frames.load(Ordering::Relaxed);
+        shared
+            .qpc_freq
+            .store(limiter.frequency() as u64, Ordering::Relaxed);
+        shared.times[frame as usize % HISTORY].store(limiter::now() as u64, Ordering::Relaxed);
+        shared.frames.store(frame + 1, Ordering::Release);
     }
 }
 
 unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u32) -> i32 {
     let original: PresentFn = std::mem::transmute(PRESENT.load(Ordering::Acquire));
-    on_present(flags, || original(this, sync, flags))
+    on_present(this, flags, || original(this, sync, flags))
 }
 
 unsafe extern "system" fn present1_detour(
@@ -76,7 +98,7 @@ unsafe extern "system" fn present1_detour(
     params: *const c_void,
 ) -> i32 {
     let original: Present1Fn = std::mem::transmute(PRESENT1.load(Ordering::Acquire));
-    on_present(flags, || original(this, sync, flags, params))
+    on_present(this, flags, || original(this, sync, flags, params))
 }
 
 /// Loads the system dxgi.dll by full path, so a proxy DLL in the game folder
