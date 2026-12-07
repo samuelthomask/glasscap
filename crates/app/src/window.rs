@@ -23,14 +23,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::Tween;
 use crate::render::Canvas;
-use crate::ui::{list_targets, load_settings, make_fonts, Hit, State, VISIBLE_ROWS};
+use crate::ui::{list_targets, load_settings, make_fonts, Hit, State, Update, VISIBLE_ROWS};
+use crate::update;
 use crate::view::{self, HEADER, HEIGHT, MARGIN, RADIUS, WIDTH};
 
 /// Also used by setup to find a running instance.
@@ -41,6 +42,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 /// Sent by setup: exit.
 const WM_QUIT_APP: u32 = WM_APP + 3;
+/// A helper thread has news about updates, see `NEWS`.
+const WM_UPDATE: u32 = WM_APP + 4;
 
 const TIMER_LIVE: usize = 1;
 const TIMER_ANIM: usize = 2;
@@ -50,6 +53,7 @@ const FRAME_MS: u32 = 15;
 const MENU_OPEN: usize = 1;
 const MENU_OFF: usize = 2;
 const MENU_QUIT: usize = 3;
+const MENU_UPDATES: usize = 4;
 
 /// What happens when the window has finished fading out.
 #[derive(Clone, Copy, PartialEq)]
@@ -305,6 +309,102 @@ unsafe fn show(window: HWND) {
         fade(window, 1.0, 0.18, Leaving::No);
     }
     SetForegroundWindow(window);
+    look_for_update(window);
+    refresh(window);
+}
+
+// ----- updates ----------------------------------------------------------------
+
+enum News {
+    Checked(Result<Option<String>, ()>),
+    Downloaded(String, Option<std::path::PathBuf>),
+}
+
+static NEWS: std::sync::Mutex<Option<News>> = std::sync::Mutex::new(None);
+
+/// Runs `work` on its own thread and tells the window when it is done.
+fn in_background(window: HWND, work: impl FnOnce() -> News + Send + 'static) {
+    let window = window as usize;
+    std::thread::spawn(move || {
+        let news = work();
+        if let Ok(mut slot) = NEWS.lock() {
+            *slot = Some(news);
+        }
+        unsafe { PostMessageW(window as HWND, WM_UPDATE, 0, 0) };
+    });
+}
+
+/// When the window opens, and at most once a day: is there a newer version?
+fn look_for_update(window: HWND) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (found, due) = update::known();
+    with(|w| {
+        if let (Update::None, Some(version)) = (&w.state.update, found) {
+            w.state.update = Update::Offer(version);
+        }
+    });
+    // Once per run is enough if the answer never gets written down.
+    if due && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        in_background(window, || News::Checked(update::check()));
+    }
+}
+
+unsafe fn update_news(window: HWND) {
+    let Some(news) = NEWS.lock().ok().and_then(|mut slot| slot.take()) else {
+        return;
+    };
+    match news {
+        News::Checked(Ok(found)) if update::enabled() => {
+            update::remember(found.as_deref());
+            if let Some(version) = found {
+                with(|w| w.state.update = Update::Offer(version));
+            }
+        }
+        News::Checked(_) => {}
+        News::Downloaded(version, path) => {
+            let started = path
+                .zip(update::installed())
+                .is_some_and(|(setup, dir)| update::run_setup(&setup, &dir));
+            // On success setup closes this window in a moment.
+            if !started {
+                with(|w| w.state.update = Update::Failed(version));
+            }
+        }
+    }
+    refresh(window);
+}
+
+/// The pill was clicked.
+unsafe fn take_update(window: HWND) {
+    let version = with(|w| match &w.state.update {
+        Update::Offer(v) | Update::CloseGame(v) | Update::Failed(v) => Some(v.clone()),
+        _ => None,
+    })
+    .flatten();
+    let Some(version) = version else {
+        return;
+    };
+    let Some(dir) = update::installed() else {
+        // A portable copy: the download page is the way.
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(update::PAGE).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+        return;
+    };
+    if update::hook_in_use(&dir) {
+        with(|w| w.state.update = Update::CloseGame(version));
+    } else {
+        with(|w| w.state.update = Update::Downloading(version.clone()));
+        in_background(window, move || {
+            let path = update::fetch(&version);
+            News::Downloaded(version, path)
+        });
+    }
     refresh(window);
 }
 
@@ -356,6 +456,13 @@ unsafe fn tray_menu(window: HWND, x: i32, y: i32) {
         AppendMenuW(menu, MF_STRING, MENU_OFF, tr("Vypnout limit", "Turn limit off").as_ptr());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    let checked = if update::enabled() { MF_CHECKED } else { MF_UNCHECKED };
+    AppendMenuW(
+        menu,
+        MF_STRING | checked,
+        MENU_UPDATES,
+        tr("Kontrolovat aktualizace", "Check for updates").as_ptr(),
+    );
     AppendMenuW(menu, MF_STRING, MENU_QUIT, tr("Ukončit", "Quit").as_ptr());
     // Without this the menu does not close when clicking elsewhere.
     SetForegroundWindow(window);
@@ -367,6 +474,14 @@ unsafe fn tray_menu(window: HWND, x: i32, y: i32) {
         MENU_OFF => {
             with(|w| w.state.turn_off());
             refresh(window);
+        }
+        MENU_UPDATES => {
+            let on = !update::enabled();
+            update::set_enabled(on);
+            if !on {
+                with(|w| w.state.update = Update::None);
+                refresh(window);
+            }
         }
         MENU_QUIT => {
             DestroyWindow(window);
@@ -456,6 +571,9 @@ unsafe extern "system" fn window_proc(
             match hit {
                 Some(Hit::Close) => fade(window, 0.0, 0.18, Leaving::Tray),
                 Some(Hit::Minimize) => fade(window, 0.0, 0.16, Leaving::Minimize),
+                Some(Hit::Update) if with(|w| !w.state.list_open) == Some(true) => {
+                    take_update(window)
+                }
                 _ => {
                     // Injecting takes a moment; show the wait cursor meanwhile.
                     let old = SetCursor(LoadCursorW(null_mut(), IDC_WAIT));
@@ -573,6 +691,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_SHOW => {
             show(window);
+            0
+        }
+        WM_UPDATE => {
+            update_news(window);
             0
         }
         WM_QUIT_APP => {

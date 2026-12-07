@@ -99,6 +99,7 @@ pub enum Hit {
     Value,
     Preset(usize),
     Toggle,
+    Update,
 }
 
 pub struct Fonts {
@@ -150,6 +151,18 @@ pub struct State {
     pub hover: Option<Hit>,
     pub zones: Vec<(Rect, Hit)>,
     pub anim: Anims,
+    pub update: Update,
+}
+
+/// The offer of a newer version, shown at the bottom of the window.
+#[derive(Clone, PartialEq)]
+pub enum Update {
+    None,
+    Offer(String),
+    /// The limited game still holds the DLL.
+    CloseGame(String),
+    Downloading(String),
+    Failed(String),
 }
 
 pub fn make_fonts(scale: f32) -> Fonts {
@@ -303,6 +316,7 @@ impl State {
             stats: None,
             hover: None,
             zones: Vec::new(),
+            update: Update::None,
             anim: Anims {
                 hover: Vec::new(),
                 pill: Tween::at(0.0),

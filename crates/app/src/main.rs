@@ -5,6 +5,7 @@ mod inject;
 mod probe;
 mod render;
 mod ui;
+mod update;
 mod view;
 mod window;
 
@@ -27,6 +28,11 @@ fn main() {
             .get(1)
             .and_then(|a| a.parse().ok())
             .map_or(2, |pid| i32::from(!probe::run(pid))),
+        // Internal: the helpers that talk to GitHub.
+        Some("--check-update") => i32::from(!update::print_latest()),
+        Some("--download-update") => args
+            .get(1)
+            .map_or(2, |version| i32::from(!update::print_download(version))),
         _ => {
             unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
             command_line(&args)

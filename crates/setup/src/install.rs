@@ -389,6 +389,7 @@ pub fn uninstall(dir: &Path, delete_settings: bool, register: bool) -> Result<()
         if let Some(data) = known(&FOLDERID_RoamingAppData) {
             let folder = data.join("glasscap");
             let _ = std::fs::remove_file(folder.join("settings.txt"));
+            let _ = std::fs::remove_file(folder.join("update.txt"));
             let _ = std::fs::remove_dir(folder);
         }
     }

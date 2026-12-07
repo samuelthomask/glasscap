@@ -90,6 +90,8 @@ pub struct View {
     pub scale: f32,
     pub page: Page,
     pub uninstalling: bool,
+    /// Started by the app to replace itself.
+    pub updating: bool,
     pub dir: PathBuf,
     /// glasscap is already installed in `dir`.
     pub update: bool,
@@ -117,6 +119,7 @@ impl View {
             scale,
             page: if uninstalling { Page::Confirm } else { Page::Welcome },
             uninstalling,
+            updating: false,
             update,
             start_menu: true,
             desktop: false,
@@ -326,6 +329,10 @@ impl View {
             Page::Working if self.uninstalling => (
                 self.tr("Odinstalovávám…", "Uninstalling…"),
                 self.tr("Chvilku strpení.", "One moment."),
+            ),
+            Page::Working if self.updating => (
+                self.tr("Aktualizuji…", "Updating…"),
+                self.tr("glasscap se za chvilku znovu spustí.", "glasscap will start again shortly."),
             ),
             Page::Working => (
                 self.tr("Instaluji…", "Installing…"),

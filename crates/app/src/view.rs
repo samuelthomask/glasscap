@@ -5,7 +5,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{LoadImageW, IMAGE_ICON, LR_SHARED};
 
 use crate::render::{mix, rgba, white, Canvas, Color, Rect};
-use crate::ui::{Hit, State, PRESETS, ROW, VISIBLE_ROWS};
+use crate::ui::{Hit, State, Update, PRESETS, ROW, VISIBLE_ROWS};
 
 /// Visible part of the window in logical (96 DPI) pixels.
 pub const WIDTH: f32 = 360.0;
@@ -139,16 +139,51 @@ pub fn paint(state: &mut State, canvas: &mut Canvas) {
     } else {
         (state.tr("○  Vypnuto", "○  Off").into(), white(0.50))
     };
-    canvas.text(r(16.0, 520.0, 328.0, 22.0), &status, state.fonts.body, colour, 0);
+    // The update pill needs more room than the hint it replaces.
+    let y = if state.update == Update::None { 520.0 } else { 514.0 };
+    canvas.text(r(16.0, y, 328.0, 22.0), &status, state.fonts.body, colour, 0);
     let hint = state.tr(
         "Křížek schová okno k hodinám, limit běží dál.",
         "Close hides to the tray; the limit keeps running.",
     );
-    canvas.text(r(16.0, 546.0, 328.0, 18.0), hint, state.fonts.small, white(0.40), 0);
+    if state.update == Update::None {
+        canvas.text(r(16.0, 546.0, 328.0, 18.0), hint, state.fonts.small, white(0.40), 0);
+    } else {
+        update_offer(state, canvas);
+    }
 
     let open = state.anim.list.value();
     if open > 0.001 {
         list(state, canvas, open);
+    }
+}
+
+/// In place of the hint: a small pill that installs the newer version.
+fn update_offer(state: &mut State, canvas: &mut Canvas) {
+    let s = state.scale;
+    let r = scaled(s);
+    let text = match &state.update {
+        Update::None => return,
+        Update::Offer(v) if state.czech => format!("Nová verze {v}  ·  Aktualizovat"),
+        Update::Offer(v) => format!("Version {v} is out  ·  Update"),
+        Update::CloseGame(_) => state
+            .tr("Nejdřív zavřete limitovanou hru", "Close the limited game first")
+            .into(),
+        Update::Downloading(v) if state.czech => format!("Stahuji verzi {v}…"),
+        Update::Downloading(v) => format!("Downloading {v}…"),
+        Update::Failed(_) => state
+            .tr("Stažení se nepovedlo  ·  Zkusit znovu", "Download failed  ·  Try again")
+            .into(),
+    };
+    let pill = r(52.0, 539.0, 256.0, 26.0);
+    let lit = state.hover_amount(Hit::Update);
+    canvas.halo(pill, 13.0 * s, 8.0 * s, faded(ACCENT, 0.16 + 0.22 * lit));
+    canvas.fill(pill, 13.0 * s, rgba(24, 40, 76, 0.96), rgba(12, 20, 42, 0.96));
+    canvas.fill(pill, 13.0 * s, white(0.08 * lit), white(0.03 * lit));
+    canvas.rim(pill, 13.0 * s, 1.0 * s, 0.50, 0.14);
+    canvas.text(pill, &text, state.fonts.small, white(0.94), 0);
+    if !matches!(state.update, Update::Downloading(_)) {
+        state.zones.push((pill, Hit::Update));
     }
 }
 
@@ -439,6 +474,7 @@ mod tests {
         let (w, h) = ((WIDTH * SCALE) as i32, (HEIGHT * SCALE) as i32);
         let margin = (MARGIN * SCALE) as i32;
         for (name, czech, active, open) in [
+            ("cs-update", true, false, false),
             ("en-on", false, true, false),
             ("en-off", false, false, false),
             ("cs-on", true, true, false),
@@ -470,6 +506,9 @@ mod tests {
                     .map(|i| 33.33 + (i as f32 * 0.7).sin() * 0.12 + (i as f32 * 0.23).sin() * 0.08)
                     .collect();
                 state.stats = Stats::of(&state.history);
+            }
+            if name.ends_with("update") {
+                state.update = Update::Offer("1.3.0".into());
             }
             state.settle();
             let mut content = Canvas::new(w, h);

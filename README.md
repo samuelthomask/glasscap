@@ -35,8 +35,8 @@ leave at regular intervals instead of in bursts.
 - No overlay and no service. The limit lives inside the game, so it keeps
   working even after you quit glasscap.
 - Written in Rust. The program and its hook are each well under 1 MB.
-- Free and open source under the [MIT license](LICENSE). No telemetry, no network
-  access.
+- Offers new versions: one click downloads and installs them.
+- Free and open source under the [MIT license](LICENSE). No telemetry.
 
 > **Anti-cheat warning:** glasscap loads a DLL into the game. Use it **only** with
 > games that have no anti-cheat, such as single-player games. Anti-cheat software
@@ -81,6 +81,16 @@ game; the last game, frame rate and language are remembered.
 - The **minimise button** goes to the taskbar as usual.
 - Switch language with **CZ / EN** at the top. The first start follows your
   Windows regional settings.
+
+### Updates
+
+When you open the window, at most once a day, glasscap asks github.com which
+release is the latest. Nothing about you or your games is sent (GitHub sees your
+IP address, as with any visit). If there is a newer one, a button at the bottom
+downloads its setup, checks it against `SHA256SUMS.txt`, installs it and starts
+glasscap again. Close a game you have limited first. A portable copy opens the
+download page instead. Turn the check off with **Check for updates** in the menu
+of the icon next to the clock. This is the only network access.
 
 If the game runs as administrator, run glasscap as administrator too. The setup
 quits a running glasscap by itself; close a game it is limiting before updating.
@@ -232,6 +242,10 @@ a 12. Nepodporuje DirectX 9, OpenGL, Vulkan ani 32bitové hry.
 - Záseky při kompilaci shaderů a načítání limit neodstraní.
 - Antivirus může program označit, protože vkládá DLL do jiného procesu.
 - Pokud hra běží jako správce, spusťte jako správce i glasscap.
+- **Aktualizace:** při otevření okna, nejvýš jednou denně, se glasscap zeptá
+  GitHubu na poslední verzi (nic o vás neposílá). Novou verzi nainstaluje
+  tlačítko dole. Je to jediný přístup k síti a jde vypnout v nabídce ikony
+  u hodin (**Kontrolovat aktualizace**).
 
 ## License
 

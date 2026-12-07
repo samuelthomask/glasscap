@@ -27,6 +27,13 @@ const TIMER: usize = 1;
 const FRAME_MS: u32 = 15;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Install,
+    Update,
+    Uninstall,
+}
+
 struct Window {
     view: View,
     register: bool,
@@ -38,6 +45,8 @@ struct Window {
     worker: Option<JoinHandle<Result<(), Error>>>,
     /// Set once the program files are gone.
     removed: bool,
+    /// Start glasscap when the window closes.
+    relaunch: bool,
 }
 
 thread_local! {
@@ -71,6 +80,12 @@ pub fn finish_uninstall(dir: &Path) {
     if inside {
         install::remove_uninstaller(dir);
     }
+}
+
+fn launch_app(dir: &Path) {
+    let _ = std::process::Command::new(dir.join("glasscap.exe"))
+        .current_dir(dir)
+        .spawn();
 }
 
 unsafe fn render(window: HWND) {
@@ -135,9 +150,10 @@ fn start(w: &mut Window) {
     }
     let dir = w.view.dir.clone();
     let uninstalling = w.view.uninstalling;
+    // An update leaves the shortcuts as they are.
     let options = Options {
-        start_menu: w.view.start_menu,
-        desktop: w.view.desktop,
+        start_menu: w.view.start_menu && !w.view.updating,
+        desktop: w.view.desktop && !w.view.updating,
         register: w.register,
     };
     let delete_settings = w.view.delete_settings;
@@ -159,7 +175,7 @@ fn start(w: &mut Window) {
 }
 
 /// Moves on once the work is done and the bar has filled.
-fn poll(w: &mut Window) {
+fn poll(window: HWND, w: &mut Window) {
     let finished = w.worker.as_ref().is_some_and(|t| t.is_finished()) && !w.view.progress.moving();
     if !finished {
         return;
@@ -174,6 +190,9 @@ fn poll(w: &mut Window) {
             w.removed = true;
             w.view.go(Page::Removed);
         }
+        Ok(()) if w.view.updating => unsafe {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        },
         Ok(()) => w.view.go(Page::Done),
         Err(e) => {
             w.view.error = Some(e);
@@ -231,9 +250,7 @@ unsafe fn act(window: HWND, hit: Hit) {
             })
             .flatten();
             if let Some(dir) = launch {
-                let _ = std::process::Command::new(dir.join("glasscap.exe"))
-                    .current_dir(dir)
-                    .spawn();
+                launch_app(&dir);
             }
             DestroyWindow(window);
             return;
@@ -333,7 +350,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_TIMER => {
-            with(poll);
+            with(|w| poll(window, w));
             refresh(window);
             0
         }
@@ -367,7 +384,8 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-pub fn run(dir: PathBuf, uninstalling: bool, register: bool) {
+pub fn run(dir: PathBuf, mode: Mode, register: bool) {
+    let uninstalling = mode == Mode::Uninstall;
     unsafe {
         let instance = GetModuleHandleW(null());
         // Not "glasscap": that class names the app, which setup asks to quit.
@@ -396,6 +414,7 @@ pub fn run(dir: PathBuf, uninstalling: bool, register: bool) {
             view.error = Some(Error::Failed("uninstall.exe".into()));
             view.page = Page::Failed;
         }
+        view.updating = mode == Mode::Update;
         view.enter.jump(0.0);
         view.enter.go(1.0, 0.45);
         let mut shown = Tween::at(0.0);
@@ -410,8 +429,13 @@ pub fn run(dir: PathBuf, uninstalling: bool, register: bool) {
                 shown,
                 worker: None,
                 removed: false,
+                // Also after a failed update: the old version comes back.
+                relaunch: mode == Mode::Update && register,
             })
         });
+        if mode == Mode::Update {
+            with(start);
+        }
 
         let title = wide(if uninstalling { "glasscap Uninstall" } else { "glasscap Setup" });
         let window = CreateWindowExW(
@@ -440,6 +464,9 @@ pub fn run(dir: PathBuf, uninstalling: bool, register: bool) {
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             TranslateMessage(&message);
             DispatchMessageW(&message);
+        }
+        if let Some(dir) = with(|w| w.relaunch.then(|| w.view.dir.clone())).flatten() {
+            launch_app(&dir);
         }
         if let Some(dir) = with(|w| w.removed.then(|| w.view.dir.clone())).flatten() {
             finish_uninstall(&dir);

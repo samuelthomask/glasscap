@@ -22,6 +22,9 @@ fn main() {
     std::fs::write(&rc, text).unwrap();
     println!("cargo:rerun-if-changed=glasscap.rc");
     println!("cargo:rerun-if-changed=glasscap.ico");
+    // Only the update helpers need HTTP: do not load it into the window.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     embed_resource::compile(&rc, embed_resource::NONE)
         .manifest_optional()
         .unwrap();
