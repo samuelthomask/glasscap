@@ -1,9 +1,12 @@
 //! Tiny software renderer for the glass look: anti-aliased rounded rectangles
 //! and text into a premultiplied BGRA bitmap that DWM composites over acrylic.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr::null_mut;
+use std::rc::Rc;
 
-use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL, HICON};
 
@@ -76,14 +79,11 @@ pub struct Canvas {
     pub w: i32,
     pub h: i32,
     target: Bitmap,
-    /// GDI cannot write alpha, so text is drawn white on black here and then
-    /// used as a coverage mask. Created on first use: not every canvas has text.
-    mask: Option<Bitmap>,
 }
 
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Canvas {
-        unsafe { Canvas { w, h, target: Bitmap::new(w, h), mask: None } }
+        unsafe { Canvas { w, h, target: Bitmap::new(w, h) } }
     }
 
     pub fn dc(&self) -> HDC {
@@ -451,80 +451,162 @@ impl Canvas {
 
     /// Draws one line of text, vertically centred in `r`. `align`: -1 left, 0 centre, 1 right.
     pub fn text(&mut self, r: Rect, text: &str, font: HFONT, c: Color, align: i32) {
-        let mut rect = RECT {
-            left: (r.x as i32).clamp(0, self.w),
-            top: (r.y as i32).clamp(0, self.h),
-            right: ((r.x + r.w) as i32).clamp(0, self.w),
-            bottom: ((r.y + r.h) as i32).clamp(0, self.h),
-        };
-        if rect.right <= rect.left || rect.bottom <= rect.top {
+        let (left, top) = (r.x.round() as i32, r.y.round() as i32);
+        let (tw, th) = (r.w.round() as i32, r.h.round() as i32);
+        if tw <= 0 || th <= 0 || text.is_empty() {
             return;
         }
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let flags = DT_SINGLELINE
-            | DT_VCENTER
-            | DT_NOPREFIX
-            | DT_END_ELLIPSIS
-            | match align {
-                -1 => DT_LEFT,
-                0 => DT_CENTER,
-                _ => DT_RIGHT,
-            };
-        let bounds = rect;
-        let (cw, ch) = (self.w, self.h);
-        let mask = self.mask.get_or_insert_with(|| unsafe { Bitmap::new(cw, ch) });
-        let (mask_dc, mask_bits) = (mask.dc, mask.bits);
-        unsafe {
-            PatBlt(
-                mask_dc,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                BLACKNESS,
-            );
-            let old = SelectObject(mask_dc, font);
-            SetBkMode(mask_dc, TRANSPARENT as i32);
-            SetTextColor(mask_dc, 0x00ff_ffff);
-            DrawTextW(mask_dc, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
-            SelectObject(mask_dc, old);
-            GdiFlush();
-        }
-        let (w, mask) = (self.w, mask_bits);
+        let cover = coverage(text, font, tw, th, align);
+        let (w, h) = (self.w, self.h);
         let pixels = self.pixels();
-        for y in bounds.top..bounds.bottom {
-            for x in bounds.left..bounds.right {
-                let i = (y * w + x) as usize;
-                // Inside the bitmap: `bounds` is clamped to its size.
-                let cover = unsafe { (*mask.add(i) >> 8) & 0xff } as f32 / 255.0;
-                if cover > 0.0 {
-                    pixels[i] = blend(pixels[i], c, cover);
+        for y in top.max(0)..(top + th).min(h) {
+            for x in left.max(0)..(left + tw).min(w) {
+                let a = cover[((y - top) * tw + x - left) as usize];
+                if a > 0 {
+                    let i = (y * w + x) as usize;
+                    pixels[i] = blend(pixels[i], c, a as f32 / 255.0);
                 }
             }
         }
     }
 }
 
-pub fn font(pixel_height: f32, weight: u32, face: &str) -> HFONT {
-    let face: Vec<u16> = face.encode_utf16().chain([0]).collect();
-    unsafe {
-        CreateFontW(
-            -(pixel_height.round() as i32),
-            0,
-            0,
-            0,
-            weight as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            ANTIALIASED_QUALITY as u32,
-            0,
-            face.as_ptr(),
-        )
+// GDI fits small text to the pixel grid, which looks thin and jagged. Instead,
+// text is drawn at several times the size and averaged down.
+const SUPER: i32 = 4;
+
+#[derive(Default)]
+struct TextCache {
+    /// The enlarged twin of each font.
+    fonts: HashMap<usize, HFONT>,
+    /// Coverage of a line of text: (text, font, width, height, align).
+    lines: HashMap<(String, usize, i32, i32, i32), Rc<Vec<u8>>>,
+}
+
+thread_local! {
+    static TEXT: RefCell<TextCache> = RefCell::default();
+}
+
+/// Frees the cached text. Call when fonts are deleted (handles get reused) and
+/// when the window goes idle.
+pub fn forget_text() {
+    let _ = TEXT.try_with(|cache| {
+        let mut cache = cache.borrow_mut();
+        for (_, font) in cache.fonts.drain() {
+            unsafe { DeleteObject(font) };
+        }
+        cache.lines = HashMap::new();
+    });
+}
+
+fn coverage(text: &str, font: HFONT, w: i32, h: i32, align: i32) -> Rc<Vec<u8>> {
+    TEXT.with(|cache| {
+        let cache = &mut *cache.borrow_mut();
+        let key = (text.to_owned(), font as usize, w, h, align);
+        if let Some(line) = cache.lines.get(&key) {
+            return line.clone();
+        }
+        let big = *cache.fonts.entry(font as usize).or_insert_with(|| unsafe {
+            let mut spec: LOGFONTW = std::mem::zeroed();
+            GetObjectW(font, size_of::<LOGFONTW>() as i32, (&raw mut spec).cast());
+            spec.lfHeight *= SUPER;
+            CreateFontIndirectW(&spec)
+        });
+        // The live readout makes new strings all the time.
+        if cache.lines.len() >= 160 {
+            cache.lines.clear();
+        }
+        let line = Rc::new(unsafe { rasterise(text, big, w, h, align) });
+        cache.lines.insert(key, line.clone());
+        line
+    })
+}
+
+unsafe fn rasterise(text: &str, big: HFONT, w: i32, h: i32, align: i32) -> Vec<u8> {
+    let (bw, bh) = (w * SUPER, h * SUPER);
+    let scratch = Bitmap::new(bw, bh); // starts black
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let old = SelectObject(scratch.dc, big);
+    SetBkMode(scratch.dc, TRANSPARENT as i32);
+    SetTextColor(scratch.dc, 0x00ff_ffff);
+
+    // Centre the line, then move it so the baseline lands on a pixel boundary:
+    // that keeps the bottoms of letters sharp.
+    let mut metrics: TEXTMETRICW = std::mem::zeroed();
+    GetTextMetricsW(scratch.dc, &mut metrics);
+    let mut size = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(scratch.dc, wide.as_ptr(), wide.len() as i32, &mut size);
+    let baseline = (bh - metrics.tmHeight) / 2 + metrics.tmAscent;
+    let snapped = (baseline + SUPER / 2).div_euclid(SUPER) * SUPER;
+    let top = snapped - metrics.tmAscent;
+    let mut rect = RECT { left: 0, top, right: bw, bottom: top + metrics.tmHeight };
+    let align = match align {
+        _ if size.cx > bw => DT_LEFT,
+        -1 => DT_LEFT,
+        0 => DT_CENTER,
+        _ => DT_RIGHT,
+    };
+    DrawTextW(
+        scratch.dc,
+        wide.as_ptr(),
+        wide.len() as i32,
+        &mut rect,
+        DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | align,
+    );
+    SelectObject(scratch.dc, old);
+    GdiFlush();
+
+    let bits = std::slice::from_raw_parts(scratch.bits, (bw * bh) as usize);
+    let mut sums = vec![0u32; (w * h) as usize];
+    for (y, row) in bits.chunks_exact(bw as usize).enumerate() {
+        let out = &mut sums[y / SUPER as usize * w as usize..][..w as usize];
+        for (sum, block) in out.iter_mut().zip(row.chunks_exact(SUPER as usize)) {
+            *sum += block.iter().map(|p| (p >> 8) & 0xff).sum::<u32>();
+        }
     }
+    let samples = (SUPER * SUPER) as u32;
+    sums.iter().map(|s| ((s + samples / 2) / samples) as u8).collect()
+}
+
+/// A font of the given face. Windows 10 has no "Segoe UI Variable"; there the
+/// weight picks the matching "Segoe UI".
+pub fn font(pixel_height: f32, weight: u32, face: &str) -> HFONT {
+    let create = |face: &str| {
+        let face: Vec<u16> = face.encode_utf16().chain([0]).collect();
+        unsafe {
+            CreateFontW(
+                -(pixel_height.round() as i32),
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                ANTIALIASED_QUALITY as u32,
+                0,
+                face.as_ptr(),
+            )
+        }
+    };
+    let made = create(face);
+    let mut got = [0u16; 32];
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let old = SelectObject(dc, made);
+        GetTextFaceW(dc, got.len() as i32, got.as_mut_ptr());
+        SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    let got = String::from_utf16_lossy(&got);
+    if got.trim_end_matches('\0').eq_ignore_ascii_case(face) {
+        return made;
+    }
+    unsafe { DeleteObject(made) };
+    create("Segoe UI")
 }
 
 /// Signed distance to the edge of a rounded rectangle (negative inside).

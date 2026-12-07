@@ -1,5 +1,5 @@
 # Builds the release files into .\release: setup, portable zip and checksums.
-# Needs Rust (MSVC) and Inno Setup 6.
+# Needs Rust (MSVC).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -20,14 +20,11 @@ $out = Join-Path $root 'release'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory $out | Out-Null
 
-$iscc = @(
-    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw 'Inno Setup 6 not found' }
-& $iscc /Qp "/DVersion=$version" "/DBinDir=$bin" installer\glasscap.iss
-if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+# The setup carries the two programs just built.
+$env:GLASSCAP_PAYLOAD = $bin
+cargo build --release -p glasscap-setup
+if ($LASTEXITCODE) { throw 'building the setup failed' }
+Copy-Item "$bin\glasscap-setup.exe" "$out\glasscap-$version-setup.exe"
 
 $portable = Join-Path $out 'portable\glasscap'
 New-Item -ItemType Directory $portable | Out-Null

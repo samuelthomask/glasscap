@@ -54,7 +54,9 @@ leave at regular intervals instead of in bursts.
 From the [latest release](https://github.com/samuelthomask/glasscap/releases/latest):
 
 - **`glasscap-x.y.z-setup.exe`** installs for the current user (no administrator
-  rights), with a Start menu entry and an uninstaller. English and Czech.
+  rights) into a folder you can choose, with shortcuts and an uninstaller.
+  English and Czech. It updates an existing installation in place.
+  For scripts: `/S` installs silently, `/D=<folder>` sets the folder.
 - **`glasscap-x.y.z-portable.zip`**: unpack anywhere and run `glasscap.exe`. Keep
   `glasscap_hook.dll` next to it.
 - `SHA256SUMS.txt` has the checksums.
@@ -186,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
 ```
 
 The two commands above build and run the limiter test. To make the setup and the
-portable zip (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+portable zip:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1
@@ -198,7 +200,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 | `crates/hook` | the DLL with the limiter |
 | `crates/common` | memory shared between them |
 | `crates/testapp` | D3D11/D3D12 app that prints frame time statistics |
-| `installer` | Inno Setup script |
+| `crates/setup` | the installer and uninstaller |
 | `scripts` | limiter test, release build, icon generator |
 
 Bug reports and pull requests are welcome in

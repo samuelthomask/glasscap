@@ -33,13 +33,13 @@ use crate::render::Canvas;
 use crate::ui::{list_targets, load_settings, make_fonts, Hit, State, VISIBLE_ROWS};
 use crate::view::{self, HEADER, HEIGHT, MARGIN, RADIUS, WIDTH};
 
-/// Also used by the installer to find a running instance.
+/// Also used by setup to find a running instance.
 const CLASS: &str = "glasscap";
 /// Notification area callback.
 const WM_TRAY: u32 = WM_APP + 1;
 /// Sent by a second instance: show yourself.
 const WM_SHOW: u32 = WM_APP + 2;
-/// Sent by the installer: exit.
+/// Sent by setup: exit.
 const WM_QUIT_APP: u32 = WM_APP + 3;
 
 const TIMER_LIVE: usize = 1;
@@ -269,6 +269,7 @@ unsafe fn release_buffers() {
         w.frame = None;
         w.shadow = Vec::new();
     });
+    crate::render::forget_text();
     // Hand the pages back to the system while idle in the tray.
     SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
 }

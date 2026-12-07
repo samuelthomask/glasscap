@@ -113,3 +113,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## windows-rs
+
+The programs use the `windows-sys` crate, and the setup also the `windows`
+crate, both from [windows-rs](https://github.com/microsoft/windows-rs),
+Copyright (c) Microsoft Corporation, licensed under MIT or Apache-2.0 at your
+option. The MIT terms are the same as above.

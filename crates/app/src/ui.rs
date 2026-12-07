@@ -156,9 +156,9 @@ pub fn make_fonts(scale: f32) -> Fonts {
     const DISPLAY: &str = "Segoe UI Variable Display";
     const TEXT: &str = "Segoe UI Variable Text";
     Fonts {
-        title: font(24.0 * scale, FW_SEMIBOLD, DISPLAY),
+        title: font(24.0 * scale, FW_SEMIBOLD, "Segoe UI Variable Display Semib"),
         body: font(14.0 * scale, FW_NORMAL, TEXT),
-        strong: font(15.0 * scale, FW_SEMIBOLD, TEXT),
+        strong: font(15.0 * scale, FW_SEMIBOLD, "Segoe UI Variable Text Semibold"),
         small: font(12.0 * scale, FW_NORMAL, TEXT),
         huge: font(62.0 * scale, FW_LIGHT, DISPLAY),
     }
@@ -169,6 +169,7 @@ impl Drop for Fonts {
         for f in [self.title, self.body, self.strong, self.small, self.huge] {
             unsafe { DeleteObject(f) };
         }
+        crate::render::forget_text();
     }
 }
 

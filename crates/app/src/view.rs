@@ -348,16 +348,19 @@ fn main_button(state: &mut State, canvas: &mut Canvas) {
     let hover = state.hover_amount(Hit::Toggle);
     let active = state.anim.active.value();
     let off = 1.0 - active;
-    // Off: filled with the accent. On: back to clear glass.
+    // Off: a solid dark pill with a lit edge. On: back to clear glass.
     if off > 0.0 {
-        canvas.halo(button, 27.0 * s, (13.0 + 5.0 * hover) * s, rgba(60, 120, 255, 0.30 * off));
+        canvas.shadow(button, 27.0 * s, 14.0 * s, 6.0 * s, 0.45 * off);
+        if hover > 0.0 {
+            canvas.halo(button, 27.0 * s, 12.0 * s, faded(ACCENT, 0.22 * hover * off));
+        }
         canvas.fill(
             button,
             27.0 * s,
-            rgba(62, 146, 255, 0.92 * off),
-            rgba(84, 62, 214, 0.92 * off),
+            rgba(24, 31, 50, 0.96 * off),
+            rgba(10, 13, 24, 0.96 * off),
         );
-        canvas.rim(button, 27.0 * s, 1.2 * s, 0.60 * off, 0.12 * off);
+        canvas.rim(button, 27.0 * s, 1.2 * s, 0.38 * off, 0.07 * off);
     }
     if active > 0.0 {
         canvas.fill(button, 27.0 * s, white(0.045 * active), white(0.015 * active));
@@ -442,7 +445,8 @@ mod tests {
             ("cs-off", true, false, false),
             ("en-list", false, false, true),
         ] {
-            let mut state = State::new(czech, SCALE, 30_000);
+            let fps = if active { 30_000 } else { 60_000 };
+            let mut state = State::new(czech, SCALE, fps);
             state.selected = Some(Target {
                 pid: 4242,
                 exe: "game.exe".into(),
