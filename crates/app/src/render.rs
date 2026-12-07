@@ -77,13 +77,13 @@ pub struct Canvas {
     pub h: i32,
     target: Bitmap,
     /// GDI cannot write alpha, so text is drawn white on black here and then
-    /// used as a coverage mask.
-    mask: Bitmap,
+    /// used as a coverage mask. Created on first use: not every canvas has text.
+    mask: Option<Bitmap>,
 }
 
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Canvas {
-        unsafe { Canvas { w, h, target: Bitmap::new(w, h), mask: Bitmap::new(w, h) } }
+        unsafe { Canvas { w, h, target: Bitmap::new(w, h), mask: None } }
     }
 
     pub fn dc(&self) -> HDC {
@@ -471,23 +471,26 @@ impl Canvas {
                 _ => DT_RIGHT,
             };
         let bounds = rect;
+        let (cw, ch) = (self.w, self.h);
+        let mask = self.mask.get_or_insert_with(|| unsafe { Bitmap::new(cw, ch) });
+        let (mask_dc, mask_bits) = (mask.dc, mask.bits);
         unsafe {
             PatBlt(
-                self.mask.dc,
+                mask_dc,
                 rect.left,
                 rect.top,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
                 BLACKNESS,
             );
-            let old = SelectObject(self.mask.dc, font);
-            SetBkMode(self.mask.dc, TRANSPARENT as i32);
-            SetTextColor(self.mask.dc, 0x00ff_ffff);
-            DrawTextW(self.mask.dc, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
-            SelectObject(self.mask.dc, old);
+            let old = SelectObject(mask_dc, font);
+            SetBkMode(mask_dc, TRANSPARENT as i32);
+            SetTextColor(mask_dc, 0x00ff_ffff);
+            DrawTextW(mask_dc, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
+            SelectObject(mask_dc, old);
             GdiFlush();
         }
-        let (w, mask) = (self.w, self.mask.bits);
+        let (w, mask) = (self.w, mask_bits);
         let pixels = self.pixels();
         for y in bounds.top..bounds.bottom {
             for x in bounds.left..bounds.right {
