@@ -330,6 +330,9 @@ fn remove_old_setup(dir: &Path) {
 }
 
 pub fn install(dir: &Path, options: Options) -> Result<(), Error> {
+    if FILES.iter().any(|f| f.1.is_empty()) {
+        return Err(Error::Failed("this setup was built without the programs".into()));
+    }
     check_free(dir)?;
     std::fs::create_dir_all(dir)?;
     for (name, data) in FILES {
