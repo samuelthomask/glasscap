@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{
-    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    GetDpiForSystem, GetSystemMetricsForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -679,6 +679,7 @@ unsafe extern "system" fn window_proc(
                 s.fonts = make_fonts(s.scale);
                 s.backdrop = None;
             });
+            set_icons(window);
             let r = &*(lparam as *const RECT);
             SetWindowPos(
                 window,
@@ -697,6 +698,21 @@ unsafe extern "system" fn window_proc(
             0
         }
         _ => DefWindowProcW(window, message, wparam, lparam),
+    }
+}
+
+/// A window without a system menu shows a generic icon on the taskbar unless
+/// the icons are set on the window itself.
+unsafe fn set_icons(window: HWND) {
+    let instance = GetModuleHandleW(null());
+    let dpi = GetDpiForWindow(window);
+    for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        let size = GetSystemMetricsForDpi(metric, dpi);
+        // LR_SHARED: the system owns the handle, nothing to free.
+        let icon = LoadImageW(instance, 1 as *const u16, IMAGE_ICON, size, size, LR_SHARED);
+        if !icon.is_null() {
+            SendMessageW(window, WM_SETICON, kind as WPARAM, icon as LPARAM);
+        }
     }
 }
 
@@ -749,6 +765,7 @@ pub fn run() {
             return;
         }
 
+        set_icons(window);
         set_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE as i32, 1);
         // 2 = DWMWCP_ROUND.
         set_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as i32, 2);

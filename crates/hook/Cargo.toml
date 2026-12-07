@@ -8,6 +8,9 @@ license.workspace = true
 name = "glasscap_hook"
 crate-type = ["cdylib"]
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 glasscap-common.workspace = true
 minhook = "0.9"

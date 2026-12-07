@@ -1,24 +1,163 @@
-# glasscap
+<p align="center">
+  <img src="docs/icon.png" width="96" alt="">
+</p>
 
-A tiny FPS limiter for Windows in Rust, in the spirit of the RivaTuner Statistics
-Server (RTSS) frame limiter: pick a running game, pick any frame rate, get even
-frame times. Small "liquid glass" window with a live frame time graph, no in-game
-overlay, no background process.
+<h1 align="center">glasscap</h1>
 
-<img src="screenshot.png" width="360" alt="glasscap window, Czech locale, rendered with sample data">
+<p align="center">
+  A tiny, open-source FPS limiter for Windows with a liquid glass window.<br>
+  Pick a game, pick a frame rate, get evenly paced frames.
+</p>
 
-[Česky](#česky)
+<p align="center">
+  <a href="https://github.com/samuelthomask/glasscap/releases/latest"><b>Download</b></a> ·
+  <a href="#how-to-use-it">How to use</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#česky">Česky</a>
+</p>
 
-> **Anti-cheat:** glasscap injects a DLL into the game. Use it **only** with games
-> that have no anti-cheat. Anti-cheat software can ban you for this.
+<p align="center">
+  <img src="screenshot.png" width="360" alt="glasscap window (Czech locale), rendered with sample data">
+</p>
 
-## What it supports
+## What it is
 
-- 64-bit games presenting through DXGI (Direct3D 10, 11 and 12).
-- **Not** supported: Direct3D 9, OpenGL, Vulkan, 32-bit games.
-- Windows 11 22H2 or newer for the acrylic background (older versions get a solid one).
+A frame limiter in the spirit of the one in RivaTuner Statistics Server (RTSS),
+and nothing else. It holds a running game at the frame rate you choose, so frames
+leave at regular intervals instead of in bursts.
 
-## Build
+- Any frame rate from 10 to 1000, decimals included (`29.97`); presets
+  30, 60, 120, 144, 165, 240.
+- Live frame time graph with mean, deviation, 99th percentile and maximum.
+- Change or switch off the limit while the game runs.
+- No overlay, no service, no background process: close the window and the limit
+  stays inside the game.
+- Written in Rust. The program and its hook are each well under 1 MB.
+- Free and open source under the [MIT license](LICENSE). No telemetry, no network
+  access.
+
+> **Anti-cheat warning:** glasscap loads a DLL into the game. Use it **only** with
+> games that have no anti-cheat, such as single-player games. Anti-cheat software
+> can ban you for this.
+
+## Requirements
+
+- 64-bit Windows 10 (1809 or newer) or Windows 11. Developed and tested on
+  Windows 11 only; the acrylic background needs 22H2 or newer.
+- A 64-bit game that renders with **Direct3D 10, 11 or 12**.
+- Not supported: Direct3D 9, OpenGL, Vulkan, 32-bit games.
+
+## Download and install
+
+From the [latest release](https://github.com/samuelthomask/glasscap/releases/latest):
+
+- **`glasscap-x.y.z-setup.exe`** installs for the current user (no administrator
+  rights), with a Start menu entry and an uninstaller. English and Czech.
+- **`glasscap-x.y.z-portable.zip`**: unpack anywhere and run `glasscap.exe`. Keep
+  `glasscap_hook.dll` next to it.
+- `SHA256SUMS.txt` has the checksums.
+
+The files are **not code-signed**. Windows SmartScreen will say "Windows protected
+your PC" (*More info → Run anyway*), and an antivirus may object; see
+[below](#antivirus-warnings).
+
+## How to use it
+
+1. Start the game.
+2. Start glasscap, choose the game from the list, choose the frame rate (a preset,
+   `−`/`+`, the mouse wheel, or click the number and type).
+3. Press **Turn limit on**.
+
+You can then close glasscap. The limit ends when the game exits, so turn it on
+again after restarting the game; the last game and frame rate are remembered.
+
+If the game runs as administrator, run glasscap as administrator too. Before
+updating glasscap, close it and any game it is limiting.
+
+From a script or shortcut:
+
+```powershell
+glasscap.exe --name game.exe --fps 36
+glasscap.exe --name game.exe --off
+```
+
+### Choosing a frame rate
+
+- Pick a rate the game can **hold**. A limiter evens out frame times only when the
+  machine is faster than the limit.
+- On a fixed 60 Hz screen, 30 or 60 look even; values such as 40 or 45 do not
+  (unless the screen has variable refresh rate).
+- **Frame generation:** the limit counts every presented frame, generated ones
+  included. With 2x generation, a limit of 60 means at most 30 rendered frames.
+  Observed with FSR 2x in one Direct3D 12 game; others may differ.
+- It does not remove freezes caused by shader compilation or loading.
+
+## How it works
+
+1. A short-lived helper process (`glasscap.exe --probe`) creates a throwaway swap
+   chain and records where `IDXGISwapChain::Present` and `Present1` are inside the
+   system `dxgi.dll`.
+2. glasscap loads `glasscap_hook.dll` into the game (`CreateRemoteThread` +
+   `LoadLibraryW`). The hook detours those two functions with
+   [MinHook](https://github.com/TsudaKageyu/minhook).
+3. Before each present, the hook waits until the frame is due: it sleeps on a
+   high-resolution waitable timer, then spins on `QueryPerformanceCounter` for the
+   last fraction of a millisecond (0.2 to 2 ms, adapted to the timer's recent
+   lateness). Deadlines advance by exactly one period, so there is no drift; after
+   a late frame the schedule restarts instead of rushing the next ones.
+4. The window and the hook share a small block of memory: the chosen frame rate
+   one way, frame timestamps for the graph the other.
+
+The DLL stays loaded until the game exits. It creates no lasting threads of its
+own and works only inside the game's present call.
+
+### What it costs
+
+| | |
+|---|---|
+| Window closed | no glasscap process at all |
+| Window open in the background / minimised | no measurable CPU; about 6 MB / 1 MB private memory |
+| One repaint of the window (only while you use it) | about 2-3 ms |
+| Inside the game | the short spin before each frame: a test app with no work of its own used about 2.6 % of one CPU core at 30 FPS, 13 % at 144, 20 % at 240 |
+
+The window is plain Win32 with software drawing, so it never loads Direct3D or the
+display driver. The glass bends the window's own background, not your desktop;
+the desktop only shows through as blur.
+
+### How well it works
+
+Measured when frames are handed to Direct3D, not when they appear on screen.
+Windows 11, i5-12400F, RX 9070 XT.
+
+Bundled test app (D3D11 and D3D12, `Present` and `Present1`):
+
+| Limit | Mean frame time | Standard deviation |
+|---|---|---|
+| 30 FPS | 33.333 ms | typically 0.02-0.2 ms |
+| 47.5 FPS | 21.053 ms | typically 0.02-0.15 ms |
+| 240 FPS | 4.167 ms | typically 0.03-0.3 ms |
+
+With a heavy game occupying most of the CPU at the same time, the deviation was
+more often 0.3-1.5 ms, with occasional single late frames.
+
+In one Direct3D 12 game with FSR 2x frame generation, alternating the limit off
+and 60 (three 20-second blocks each): the deviation of present intervals was
+18.6 ms without the limit and 7.3 ms with it, at about the same average frame
+rate (49.8 and 49.0 FPS).
+
+**No side-by-side comparison with RTSS has been made.** RTSS also offers scanline
+and edge sync modes, Reflex, per-game profiles applied automatically, an in-game
+overlay, and Direct3D 9, OpenGL, Vulkan and 32-bit support. glasscap has none of
+these.
+
+## Antivirus warnings
+
+Loading a DLL into another process and detouring its functions is also what some
+malware does, so Windows Defender or another antivirus may flag or delete
+glasscap. All source code is here; you can read it and build it yourself. Add an
+exclusion only for a copy you trust, and only if you accept that risk.
+
+## Build from source
 
 Needs Rust (stable, MSVC) and the Visual Studio C++ build tools.
 
@@ -26,193 +165,65 @@ Needs Rust (stable, MSVC) and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
-The result is in `target\x86_64-pc-windows-msvc\release\`: keep `glasscap.exe`
-and `glasscap_hook.dll` next to each other.
-
-## Use
-
-1. Start the game.
-2. Start `glasscap.exe`, choose the game, choose the frame rate
-   (preset 30/60/120/144/165/240, `−`/`+`, mouse wheel, or click the number and type, e.g. `29.97`).
-3. Press **Turn limit on**.
-
-The graph shows the last frame times with the target as the middle line, so even
-pacing is a flat line. It updates once a second while the window is in front.
-
-The limit lives inside the game, so you can close the window afterwards. It ends
-when the game exits; after a restart of the game, turn it on again (the last game
-and frame rate are remembered).
-
-After updating glasscap, restart any game that still has the old version loaded.
-
-Command line, for launch scripts:
-
-```powershell
-glasscap.exe --name larp.exe --fps 36
-glasscap.exe --name larp.exe --off
-```
-
-Pick a frame rate the game can **hold**. A limiter evens out frame times only
-when the machine is faster than the limit. It does not remove stutter caused by
-shader compilation or loading: those freezes stay.
-
-With frame generation, the limit counts **every presented frame, generated ones
-included**: with 2x generation, a cap of 60 means at most 30 rendered frames, and
-a cap of 30 would leave about 15. Observed with FSR 2x in one Direct3D 12 game;
-other games and generators may differ.
-
-## Windows Defender and other antivirus
-
-Loading a DLL into another process (`CreateRemoteThread` + `LoadLibraryW`) and
-detouring functions is also what some malware does, so Defender or another
-antivirus may flag or delete `glasscap.exe` or `glasscap_hook.dll`. The binaries
-are unsigned. Build them yourself from this source; add an exclusion only for the
-folder with your own build, and only if you accept that risk.
-
-## How it works
-
-- A short-lived helper process (`glasscap.exe --probe`) creates a throwaway swap
-  chain and records where `IDXGISwapChain::Present` and `Present1` are inside the
-  system `dxgi.dll`.
-- The app loads `glasscap_hook.dll` into the game, which detours those two
-  functions with [MinHook](https://github.com/TsudaKageyu/minhook).
-- Before each present the hook waits for the frame's deadline: a high-resolution
-  waitable timer, then a short spin on `QueryPerformanceCounter`. The spin adapts
-  to how late the timer has recently woken (0.2 to 2 ms). Deadlines advance by
-  exactly one period, so there is no drift; after a late frame the schedule
-  restarts instead of rushing the next frames.
-- The frame rate and the frame timestamps for the graph go through a small named
-  shared memory block, so a change takes effect on the next frame. The DLL stays
-  loaded until the game exits.
-
-### What runs while you play
-
-Close the window and no glasscap process exists. What remains is the hook inside
-the game: no threads of its own, work only inside the game's present call. The
-cost is the short spin before each frame (see below).
-
-### Compared with RTSS
-
-The same general approach as RTSS's default limiter: wait at present time, mostly
-asleep, with a busy-wait at the end. **No side-by-side measurement against RTSS
-has been made**, so no claim that it is equal or better. RTSS has much that
-glasscap lacks: scanline sync and front/back edge sync modes, Reflex mode,
-per-game profiles applied automatically, an in-game overlay, Direct3D 9, OpenGL,
-Vulkan and 32-bit support.
-
-### Why plain Win32 and GDI
-
-A UI toolkit or a GPU-drawn UI would load Direct3D and the display driver, tens of
-megabytes. The window is drawn in software. The background and all the glass that
-bends it are rendered once and cached; a repaint only adds text, highlights and
-the graph. It bends its own wallpaper, not the desktop behind the window (that
-would need continuous screen capture); the desktop only shows through as blur.
-
-## Measured
-
-Windows 11, i5-12400F, RX 9070 XT, 150 % scaling.
-
-| Window | Value |
-|---|---|
-| Private working set, open / minimised | about 6 MB / 1 MB |
-| CPU while in the background or minimised | none measurable (no timer runs) |
-| One repaint | about 2-3 ms (6-8 ms with the game list open) |
-| `glasscap.exe` / `glasscap_hook.dll` size | about 490 KB / 220 KB |
-
-## Windows Defender and other antivirus
-
-Loading a DLL into another process (`CreateRemoteThread` + `LoadLibraryW`) and
-detouring functions is also what some malware does, so Defender or another
-antivirus may flag or delete `glasscap.exe` or `glasscap_hook.dll`. The binaries
-are unsigned. Build them yourself from this source; add an exclusion only for the
-folder with your own build, and only if you accept that risk.
-
-## How it works
-
-- A short-lived helper process (`glasscap.exe --probe`) creates a throwaway swap
-  chain and records where `IDXGISwapChain::Present` and `Present1` are inside the
-  system `dxgi.dll`.
-- The app loads `glasscap_hook.dll` into the game, which detours those two
-  functions with [MinHook](https://github.com/TsudaKageyu/minhook).
-- Before each present the hook waits for the frame's deadline: a high-resolution
-  waitable timer until 1 ms before it, then a spin on `QueryPerformanceCounter`.
-  Deadlines advance by exactly one period, so there is no drift; after a late
-  frame the schedule restarts instead of rushing the next frames.
-- The frame rate is passed through a small named shared memory block, so changing
-  it takes effect on the next frame. The DLL stays loaded until the game exits.
-
-This is the same general approach RTSS takes (waiting at present time, mostly
-passive with a short busy-wait). It is not a copy of RTSS and has no scanline
-sync, back-edge sync or Reflex modes.
-
-### Why plain Win32 and GDI
-
-A UI toolkit or a GPU-drawn UI would load Direct3D and the display driver, tens of
-megabytes. The window is drawn in software into one bitmap and lets DWM do the
-blur. It repaints only on input, and when the live FPS readout changes; that
-readout runs only while the window is in the foreground, so it costs nothing
-while you play.
-
-## Measured
-
-Windows 11, i5-12400F, RX 9070 XT, 150 % scaling.
-
-| Window | Value |
-|---|---|
-| Private working set | about 1.5–4 MB (total working set incl. shared system DLLs about 14–16 MB) |
-| CPU while in the background or minimised | 0 (no timer runs) |
-| CPU while idle with the window open | under 0.1 ms per second |
-| One repaint | about 10 ms (at most once a second for the live readout while focused) |
-| `glasscap.exe` / `glasscap_hook.dll` size | about 430 KB / 210 KB |
-
-Bundled test app (D3D11 and D3D12, `Present` and `Present1`):
-
-| Limit | Mean frame time | Typical standard deviation |
-|---|---|---|
-| 30 FPS | 33.333 ms | 0.02-0.2 ms |
-| 47.5 FPS | 21.053 ms | 0.02-0.15 ms |
-| 240 FPS (D3D12) | 4.167 ms | 0.03-0.3 ms |
-
-These runs had a game running on the same machine. A few two-second windows then
-had single late frames (standard deviation up to about 1.6 ms, worst frame about
-11 ms off).
-
-Cost inside the game: the test app, doing no work of its own, used about 2.6 % of
-one core in total at a 30 FPS limit, 13 % at 144 and 20 % at 240.
-
-To repeat the test:
+The result is in `target\x86_64-pc-windows-msvc\release\`.
 
 ```powershell
 cargo build --release --workspace
+```
+
+```powershell
 powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
 ```
 
+The two commands above build and run the limiter test. To make the setup and the
+portable zip (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
+```
+
+| Folder | Contents |
+|---|---|
+| `crates/app` | window, injector, command line |
+| `crates/hook` | the DLL with the limiter |
+| `crates/common` | memory shared between them |
+| `crates/testapp` | D3D11/D3D12 app that prints frame time statistics |
+| `installer` | Inno Setup script |
+
+Bug reports and pull requests are welcome in
+[Issues](https://github.com/samuelthomask/glasscap/issues).
+
 ## Česky
 
-Malý omezovač FPS pro Windows, obdoba limiteru z RivaTuneru. **Jen pro hry bez
-anti-cheatu.** Podporuje 64bitové hry přes DirectX 10/11/12.
+**glasscap** je malý omezovač FPS pro Windows s otevřeným zdrojovým kódem,
+obdoba limiteru z RivaTuneru. Drží hru na zvolené hodnotě, aby snímky chodily
+v pravidelných rozestupech.
 
-1. Sestavte: `cargo build --release`
-2. Spusťte hru a potom `glasscap.exe` (vedle musí být `glasscap_hook.dll`).
+**Jen pro hry bez anti-cheatu.** Podporuje 64bitové hry přes DirectX 10, 11
+a 12. Nepodporuje DirectX 9, OpenGL, Vulkan ani 32bitové hry.
+
+1. Stáhněte instalátor z [poslední verze](https://github.com/samuelthomask/glasscap/releases/latest).
+   Není podepsaný, takže SmartScreen ukáže varování (*Další informace → Přesto spustit*).
+2. Spusťte hru a potom glasscap.
 3. Vyberte hru, nastavte FPS a klikněte na **Zapnout limit**.
 
-- Okno pak můžete zavřít, limit běží dál až do ukončení hry. Na pozadí pak
-  neběží žádný další proces.
-- Graf ukazuje časy snímků: čím rovnější čára, tím plynulejší obraz.
-- Po aktualizaci glasscapu restartujte hru, která má načtenou starou verzi.
+- Okno pak můžete zavřít, limit běží dál až do ukončení hry. Na pozadí neběží
+  žádný další proces.
 - Po restartu hry limit znovu zapněte (poslední hra a hodnota se pamatují).
-- Zvolte hodnotu, kterou počítač zvládne udržet, jinak limit nepomůže.
-- Vícesekundové záseky při kompilaci shaderů limit **neodstraní**, jen srovná
-  běžné rozestupy snímků.
+- Zvolte hodnotu, kterou počítač zvládne udržet. Na 60Hz monitoru je rovnoměrných
+  30 nebo 60.
 - Při generování snímků limit počítá **i dopočítané snímky**: u 2x znamená 60
-  nejvýš 30 skutečných a 30 by nechalo jen asi 15. Ověřeno na jedné hře s FSR 2x.
-- Defender nebo antivirus může program označit, protože vkládá DLL do jiného
-  procesu. Sestavte si ho sami ze zdrojového kódu.
+  nejvýš 30 skutečných.
+- Záseky při kompilaci shaderů a načítání limit neodstraní.
+- Graf ukazuje časy snímků: čím rovnější čára, tím plynulejší obraz.
+- Antivirus může program označit, protože vkládá DLL do jiného procesu.
 - Pokud hra běží jako správce, spusťte jako správce i glasscap.
+- Před aktualizací zavřete glasscap i hru, které limituje FPS.
 - Rozhraní je česky, když máte v místním nastavení Windows češtinu.
 
 ## License
 
 [MIT](LICENSE). Uses [minhook-rs](https://github.com/Jakobzs/minhook) /
 [MinHook](https://github.com/TsudaKageyu/minhook) (BSD-2-Clause) and
-[windows-rs](https://github.com/microsoft/windows-rs) (MIT/Apache-2.0).
+[windows-rs](https://github.com/microsoft/windows-rs) (MIT/Apache-2.0); see
+[THIRD-PARTY.md](THIRD-PARTY.md).
